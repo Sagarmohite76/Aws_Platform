@@ -1,4 +1,4 @@
-import Fastify from 'fastify';
+import Fastify, { type FastifyInstance } from 'fastify';
 import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
 import multipart from '@fastify/multipart';
@@ -6,16 +6,7 @@ import { authRoutes } from './routes/authRoutes.js';
 import { s3Routes } from './routes/s3Routes.js';
 import { servicesRoutes } from './routes/servicesRoutes.js';
 
-export async function buildApp(options?: { logger?: boolean }) {
-  const app = Fastify({
-    logger:
-      options?.logger === false
-        ? false
-        : {
-            level: process.env.LOG_LEVEL ?? 'info',
-          },
-  });
-
+export async function configureApp(app: FastifyInstance): Promise<FastifyInstance> {
   await app.register(helmet, {
     contentSecurityPolicy: false,
   });
@@ -48,4 +39,17 @@ export async function buildApp(options?: { logger?: boolean }) {
   await app.register(servicesRoutes);
 
   return app;
+}
+
+export async function buildApp(options?: { logger?: boolean }): Promise<FastifyInstance> {
+  const app = Fastify({
+    logger:
+      options?.logger === false
+        ? false
+        : {
+            level: process.env.LOG_LEVEL ?? 'info',
+          },
+  });
+
+  return configureApp(app);
 }

@@ -1,9 +1,16 @@
-import { buildApp } from './createApp.js';
+import Fastify from 'fastify';
+import { configureApp } from './createApp.js';
 
 const PORT = Number(process.env.PORT ?? 4000);
 const HOST = process.env.HOST ?? '0.0.0.0';
 
-const app = await buildApp();
+const app = Fastify({
+  logger: {
+    level: process.env.LOG_LEVEL ?? 'info',
+  },
+});
+
+await configureApp(app);
 
 await app.listen({ port: PORT, host: HOST });
 
