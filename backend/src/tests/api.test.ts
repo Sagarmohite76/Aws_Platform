@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { buildApp } from '../app.js';
+import { buildApp } from '../createApp.js';
 import {
   activateVerificationToken,
   createPendingVerification,

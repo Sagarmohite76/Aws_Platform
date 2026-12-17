@@ -58,7 +58,7 @@ npm run build
 3. Add Environment Variables:
    - `SESSION_SECRET` — any 32+ character random secret string (required so encrypted sessions persist across serverless cold starts).
    - `FRONTEND_ORIGIN` — `https://aws.sagarmohite.me` (or comma-separated origins).
-4. Deploy — `backend/vercel.json` routes `/` and `/api/*` via `api/index.ts` and `api/[...route].ts`.
+4. Deploy — Vercel zero-config Fastify builds `src/server.ts` (`dist/server.js`) into a single Vercel Function covering `/` and `/api/*`.
 
 ### 2. Deploy Frontend (`frontend/`) on Vercel
 1. Create/update the frontend Vercel project from `Sagarmohite76/Aws_Platform` (Root Directory `frontend` or `.`).
