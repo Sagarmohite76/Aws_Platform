@@ -50,17 +50,18 @@ cd frontend
 npm run build
 ```
 
-## Deploying Frontend on Vercel
+## Deploying Both Frontend & Backend on Vercel
 
-1. **Deploy the Backend (`backend/`)** to a Node host (Render, Railway, Fly.io, or EC2):
-   - Build command: `npm install && npm run build`
-   - Start command: `npm start`
-   - Environment variables:
-     - `PORT=4000` (or platform-assigned port)
-     - `FRONTEND_ORIGIN=https://your-project.vercel.app` (supports comma-separated origins)
-2. **Deploy the Frontend (`frontend/`) on Vercel**:
-   - Import the GitHub repo (`Sagarmohite76/Aws_Platform`) in Vercel.
-   - Root Directory can be `frontend` (uses `frontend/vercel.json`) or `.` (uses root `vercel.json`).
-   - Add Environment Variable:
-     - `VITE_API_URL=https://your-deployed-backend-url`
-   - Deploy!
+### 1. Deploy Backend (`backend/`) on Vercel
+1. Create a new Vercel project from `Sagarmohite76/Aws_Platform`.
+2. Set **Root Directory** to `backend`.
+3. Add Environment Variables:
+   - `SESSION_SECRET` — any 32+ character random secret string (required so encrypted sessions persist across serverless cold starts).
+   - `FRONTEND_ORIGIN` — `https://aws.sagarmohite.me` (or comma-separated origins).
+4. Deploy — `backend/vercel.json` routes `/` and `/api/*` via `api/index.ts` and `api/[...route].ts`.
+
+### 2. Deploy Frontend (`frontend/`) on Vercel
+1. Create/update the frontend Vercel project from `Sagarmohite76/Aws_Platform` (Root Directory `frontend` or `.`).
+2. Add Environment Variable:
+   - `VITE_API_URL` — your deployed Vercel backend URL (e.g. `https://your-backend.vercel.app`, without trailing slash).
+3. Redeploy so Vite picks up `VITE_API_URL`.

@@ -47,11 +47,15 @@ export async function buildApp(options?: { logger?: boolean }) {
     },
   });
 
-  app.get('/api/health', async () => ({
+  const healthPayload = () => ({
     status: 'ok',
     service: 'aws-student-console-backend',
     timestamp: new Date().toISOString(),
-  }));
+  });
+
+  app.get('/', async () => healthPayload());
+  app.get('/api', async () => healthPayload());
+  app.get('/api/health', async () => healthPayload());
 
   await app.register(authRoutes);
   await app.register(s3Routes);

@@ -78,6 +78,7 @@ export function App() {
   async function handleChangeRegion(region: string) {
     if (!session) return;
     const updated = await switchAwsRegion(session.sessionId, region);
+    sessionStorage.setItem(SESSION_STORAGE_KEY, updated.sessionId);
     setSession(updated);
   }
 

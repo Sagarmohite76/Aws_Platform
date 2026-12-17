@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { buildApp } from '../app.js';
+import {
+  activateVerificationToken,
+  createPendingVerification,
+  getActiveSession,
+  revokeSession,
+  updateSessionRegion,
+} from '../services/sessionStore.js';
 
 describe('AWS Student Console Backend API', () => {
   it('returns health status on GET /api/health', async () => {
@@ -105,5 +112,37 @@ describe('AWS Student Console Backend API', () => {
     assert.equal(body.probes[0].service, 'sts');
     assert.equal(body.probes[0].status, 'error');
     await app.close();
+  });
+
+  it('seals, activates, switches region, and revokes encrypted sessions', () => {
+    const verifyToken = createPendingVerification(
+      {
+        accessKeyId: 'AKIAIOSFODNN7EXAMPLE',
+        secretAccessKey: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
+        region: 'us-east-1',
+        forcePathStyle: false,
+      },
+      {
+        accountId: '123456789012',
+        arn: 'arn:aws:iam::123456789012:user/Student',
+        userId: 'AIDAEXAMPLE',
+      },
+    );
+
+    const session = activateVerificationToken(verifyToken);
+    assert.ok(session);
+    assert.equal(session.region, 'us-east-1');
+    assert.equal(activateVerificationToken(verifyToken), null);
+
+    const active = getActiveSession(session.sessionId);
+    assert.ok(active);
+    assert.equal(active.identity.accountId, '123456789012');
+
+    const updated = updateSessionRegion(session.sessionId, 'ap-south-1');
+    assert.ok(updated);
+    assert.equal(updated.region, 'ap-south-1');
+
+    assert.equal(revokeSession(updated.sessionId), true);
+    assert.equal(getActiveSession(updated.sessionId), null);
   });
 });

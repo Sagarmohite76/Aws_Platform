@@ -5,10 +5,13 @@ import type {
   AwsSessionInfo,
 } from '../types/aws.js';
 
-interface PendingVerification {
+interface SealedTokenPayload {
+  type: 'verify' | 'session';
+  jti: string;
   credentials: AwsCredentialsInput;
   identity: AwsCallerIdentity;
-  expiresAt: number;
+  connectedAt: string;
+  exp: number;
 }
 
 interface ActiveSession {
@@ -22,20 +25,51 @@ interface ActiveSession {
 const VERIFICATION_TTL_MS = 15 * 60 * 1000; // 15 minutes
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
 
-const pendingVerifications = new Map<string, PendingVerification>();
-const activeSessions = new Map<string, ActiveSession>();
+// Ephemeral fallback key for local dev when SESSION_SECRET is unset
+const EPHEMERAL_SECRET = crypto.randomBytes(32);
+const revokedTokenIds = new Set<string>();
 
-function purgeExpired(): void {
-  const now = Date.now();
-  for (const [token, entry] of pendingVerifications.entries()) {
-    if (entry.expiresAt <= now) {
-      pendingVerifications.delete(token);
-    }
+function getEncryptionKey(): Buffer {
+  const configured = process.env.SESSION_SECRET?.trim();
+  if (configured && configured.length >= 16) {
+    return crypto.createHash('sha256').update(configured).digest();
   }
-  for (const [id, session] of activeSessions.entries()) {
-    if (session.expiresAt <= now) {
-      activeSessions.delete(id);
+  return EPHEMERAL_SECRET;
+}
+
+function sealPayload(payload: SealedTokenPayload): string {
+  const key = getEncryptionKey();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const plaintext = Buffer.from(JSON.stringify(payload), 'utf-8');
+  const encrypted = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `v1.${iv.toString('base64url')}.${tag.toString('base64url')}.${encrypted.toString('base64url')}`;
+}
+
+function unsealPayload(token: string): SealedTokenPayload | null {
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 4 || parts[0] !== 'v1') return null;
+
+    const iv = Buffer.from(parts[1], 'base64url');
+    const tag = Buffer.from(parts[2], 'base64url');
+    const ciphertext = Buffer.from(parts[3], 'base64url');
+
+    const decipher = crypto.createDecipheriv('aes-256-gcm', getEncryptionKey(), iv);
+    decipher.setAuthTag(tag);
+    const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+    const parsed = JSON.parse(decrypted.toString('utf-8')) as SealedTokenPayload;
+
+    if (!parsed || typeof parsed.exp !== 'number' || parsed.exp <= Date.now()) {
+      return null;
     }
+    if (revokedTokenIds.has(parsed.jti)) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
   }
 }
 
@@ -43,55 +77,58 @@ export function createPendingVerification(
   credentials: AwsCredentialsInput,
   identity: AwsCallerIdentity,
 ): string {
-  purgeExpired();
-  const token = crypto.randomBytes(24).toString('hex');
-  pendingVerifications.set(token, {
+  return sealPayload({
+    type: 'verify',
+    jti: crypto.randomUUID(),
     credentials,
     identity,
-    expiresAt: Date.now() + VERIFICATION_TTL_MS,
+    connectedAt: new Date().toISOString(),
+    exp: Date.now() + VERIFICATION_TTL_MS,
   });
-  return token;
 }
 
 export function activateVerificationToken(token: string): AwsSessionInfo | null {
-  purgeExpired();
-  const pending = pendingVerifications.get(token);
-  if (!pending || pending.expiresAt <= Date.now()) {
-    pendingVerifications.delete(token);
+  const payload = unsealPayload(token);
+  if (!payload || payload.type !== 'verify') {
     return null;
   }
 
-  pendingVerifications.delete(token);
-  const sessionId = crypto.randomUUID();
-  const connectedAt = new Date().toISOString();
+  // Mark verification token consumed in-memory (single-use on warm instances)
+  revokedTokenIds.add(payload.jti);
 
-  activeSessions.set(sessionId, {
-    sessionId,
-    credentials: pending.credentials,
-    identity: pending.identity,
+  const connectedAt = new Date().toISOString();
+  const sessionId = sealPayload({
+    type: 'session',
+    jti: crypto.randomUUID(),
+    credentials: payload.credentials,
+    identity: payload.identity,
     connectedAt,
-    expiresAt: Date.now() + SESSION_TTL_MS,
+    exp: Date.now() + SESSION_TTL_MS,
   });
 
   return {
     sessionId,
-    region: pending.credentials.region,
-    endpoint: pending.credentials.endpoint,
-    defaultBucket: pending.credentials.defaultBucket,
-    identity: pending.identity,
+    region: payload.credentials.region,
+    endpoint: payload.credentials.endpoint,
+    defaultBucket: payload.credentials.defaultBucket,
+    identity: payload.identity,
     connectedAt,
   };
 }
 
 export function getActiveSession(sessionId: string): ActiveSession | null {
-  purgeExpired();
-  const session = activeSessions.get(sessionId);
-  if (!session || session.expiresAt <= Date.now()) {
-    activeSessions.delete(sessionId);
+  const payload = unsealPayload(sessionId);
+  if (!payload || payload.type !== 'session') {
     return null;
   }
-  session.expiresAt = Date.now() + SESSION_TTL_MS;
-  return session;
+
+  return {
+    sessionId,
+    credentials: payload.credentials,
+    identity: payload.identity,
+    connectedAt: payload.connectedAt,
+    expiresAt: payload.exp,
+  };
 }
 
 export function updateSessionRegion(
@@ -100,12 +137,26 @@ export function updateSessionRegion(
 ): AwsSessionInfo | null {
   const session = getActiveSession(sessionId);
   if (!session) return null;
-  session.credentials = { ...session.credentials, region };
+
+  const updatedCredentials: AwsCredentialsInput = {
+    ...session.credentials,
+    region,
+  };
+
+  const nextSessionId = sealPayload({
+    type: 'session',
+    jti: crypto.randomUUID(),
+    credentials: updatedCredentials,
+    identity: session.identity,
+    connectedAt: session.connectedAt,
+    exp: Date.now() + SESSION_TTL_MS,
+  });
+
   return {
-    sessionId: session.sessionId,
-    region: session.credentials.region,
-    endpoint: session.credentials.endpoint,
-    defaultBucket: session.credentials.defaultBucket,
+    sessionId: nextSessionId,
+    region: updatedCredentials.region,
+    endpoint: updatedCredentials.endpoint,
+    defaultBucket: updatedCredentials.defaultBucket,
     identity: session.identity,
     connectedAt: session.connectedAt,
   };
@@ -125,5 +176,8 @@ export function getSessionPublicInfo(sessionId: string): AwsSessionInfo | null {
 }
 
 export function revokeSession(sessionId: string): boolean {
-  return activeSessions.delete(sessionId);
+  const payload = unsealPayload(sessionId);
+  if (!payload) return false;
+  revokedTokenIds.add(payload.jti);
+  return true;
 }
