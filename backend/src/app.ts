@@ -15,6 +15,7 @@ export async function buildApp(options?: { logger?: boolean }) {
   const allowedOrigins = Array.from(
     new Set([
       ...configuredOrigins,
+      'https://aws.sagarmohite.me',
       'http://localhost:5173',
       'http://127.0.0.1:5173',
     ]),
@@ -35,8 +36,8 @@ export async function buildApp(options?: { logger?: boolean }) {
 
   await app.register(cors, {
     origin: allowedOrigins,
-    methods: ['GET', 'POST', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'x-aws-session'],
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'x-aws-session'],
   });
 
   await app.register(multipart, {
