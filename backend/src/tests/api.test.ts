@@ -1,0 +1,109 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { buildApp } from '../app.js';
+
+describe('AWS Student Console Backend API', () => {
+  it('returns health status on GET /api/health', async () => {
+    const app = await buildApp({ logger: false });
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/health',
+    });
+
+    assert.equal(res.statusCode, 200);
+    const body = res.json();
+    assert.equal(body.status, 'ok');
+    assert.equal(body.service, 'aws-student-console-backend');
+    await app.close();
+  });
+
+  it('validates AWS credential fields on POST /api/aws/verify', async () => {
+    const app = await buildApp({ logger: false });
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/aws/verify',
+      payload: {
+        accessKeyId: 'short',
+        secretAccessKey: 'short',
+        region: 'INVALID REGION',
+        defaultBucket: 'A',
+      },
+    });
+
+    assert.equal(res.statusCode, 400);
+    const body = res.json();
+    assert.equal(body.success, false);
+    assert.ok(body.fieldErrors.accessKeyId);
+    assert.ok(body.fieldErrors.secretAccessKey);
+    assert.ok(body.fieldErrors.region);
+    assert.ok(body.fieldErrors.defaultBucket);
+    await app.close();
+  });
+
+  it('blocks activating an invalid verification token on POST /api/aws/activate', async () => {
+    const app = await buildApp({ logger: false });
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/aws/activate',
+      payload: {
+        verificationToken: 'non-existent-token',
+      },
+    });
+
+    assert.equal(res.statusCode, 400);
+    const body = res.json();
+    assert.equal(body.error, 'InvalidOrExpiredToken');
+    await app.close();
+  });
+
+  it('rejects unauthenticated access across all AWS service routes', async () => {
+    const app = await buildApp({ logger: false });
+    const protectedEndpoints: Array<{ method: 'GET' | 'POST' | 'DELETE'; url: string }> = [
+      { method: 'GET', url: '/api/aws/overview' },
+      { method: 'GET', url: '/api/s3/buckets' },
+      { method: 'GET', url: '/api/s3/images?bucket=test-bucket' },
+      { method: 'GET', url: '/api/lambda/functions' },
+      { method: 'POST', url: '/api/lambda/functions/my-fn/invoke' },
+      { method: 'GET', url: '/api/rds/resources' },
+      { method: 'GET', url: '/api/dynamodb/tables' },
+      { method: 'GET', url: '/api/ec2/instances' },
+      { method: 'GET', url: '/api/ecr/repositories' },
+      { method: 'GET', url: '/api/eks/clusters' },
+      { method: 'GET', url: '/api/billing/credits' },
+      { method: 'GET', url: '/api/messaging/sqs/queues' },
+      { method: 'GET', url: '/api/messaging/sns/topics' },
+      { method: 'GET', url: '/api/logs/groups' },
+      { method: 'GET', url: '/api/iam/summary' },
+    ];
+
+    for (const ep of protectedEndpoints) {
+      const res = await app.inject({ method: ep.method, url: ep.url });
+      assert.equal(res.statusCode, 401, `Expected 401 for ${ep.method} ${ep.url}`);
+    }
+
+    await app.close();
+  });
+
+  it('handles unreachable endpoint cleanly during POST /api/aws/verify', async () => {
+    const app = await buildApp({ logger: false });
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/aws/verify',
+      payload: {
+        accessKeyId: 'AKIAIOSFODNN7EXAMPLE',
+        secretAccessKey: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
+        region: 'us-east-1',
+        endpoint: 'http://127.0.0.1:59999',
+        forcePathStyle: true,
+      },
+    });
+
+    assert.equal(res.statusCode, 200);
+    const body = res.json();
+    assert.equal(body.success, false);
+    assert.equal(body.verificationToken, undefined);
+    assert.equal(body.probes[0].service, 'sts');
+    assert.equal(body.probes[0].status, 'error');
+    await app.close();
+  });
+});
