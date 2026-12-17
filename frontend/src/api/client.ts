@@ -23,7 +23,7 @@ import type {
   StoredImageItem,
 } from '../types/aws';
 
-const API_BASE = import.meta.env.VITE_API_URL ?? '';
+const API_BASE = (import.meta.env.VITE_API_URL ?? '').trim().replace(/\/+$/, '');
 
 export class ApiError extends Error {
   status: number;
@@ -63,6 +63,13 @@ async function apiFetch<T>(
   try {
     data = text ? (JSON.parse(text) as Record<string, unknown>) : {};
   } catch {
+    const trimmed = text.trimStart().toLowerCase();
+    if (trimmed.startsWith('<!doctype') || trimmed.startsWith('<html')) {
+      throw new ApiError(
+        'Backend API returned HTML instead of JSON. If deployed on Vercel, set VITE_API_URL to your deployed Fastify backend URL.',
+        res.status,
+      );
+    }
     throw new ApiError(text || `HTTP ${res.status}`, res.status);
   }
 
@@ -86,7 +93,18 @@ export async function verifyAwsCredentials(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(form),
   });
-  return (await res.json()) as AwsVerifyResult;
+  const text = await res.text();
+  try {
+    return JSON.parse(text) as AwsVerifyResult;
+  } catch {
+    const trimmed = text.trimStart().toLowerCase();
+    if (trimmed.startsWith('<!doctype') || trimmed.startsWith('<html')) {
+      throw new Error(
+        'Backend API is not connected. Set VITE_API_URL in Vercel Environment Variables to your deployed Fastify backend URL.',
+      );
+    }
+    throw new Error(text || `Verification request failed (${res.status}).`);
+  }
 }
 
 export async function activateAwsSession(

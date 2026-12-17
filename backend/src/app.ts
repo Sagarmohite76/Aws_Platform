@@ -7,7 +7,18 @@ import { s3Routes } from './routes/s3Routes.js';
 import { servicesRoutes } from './routes/servicesRoutes.js';
 
 export async function buildApp(options?: { logger?: boolean }) {
-  const FRONTEND_ORIGIN = process.env.FRONTEND_ORIGIN ?? 'http://localhost:5173';
+  const configuredOrigins = (process.env.FRONTEND_ORIGIN ?? 'http://localhost:5173')
+    .split(',')
+    .map((origin) => origin.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
+
+  const allowedOrigins = Array.from(
+    new Set([
+      ...configuredOrigins,
+      'http://localhost:5173',
+      'http://127.0.0.1:5173',
+    ]),
+  );
 
   const app = Fastify({
     logger:
@@ -23,7 +34,7 @@ export async function buildApp(options?: { logger?: boolean }) {
   });
 
   await app.register(cors, {
-    origin: [FRONTEND_ORIGIN, 'http://127.0.0.1:5173'],
+    origin: allowedOrigins,
     methods: ['GET', 'POST', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'x-aws-session'],
   });

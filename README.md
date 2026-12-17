@@ -49,3 +49,18 @@ npm test
 cd frontend
 npm run build
 ```
+
+## Deploying Frontend on Vercel
+
+1. **Deploy the Backend (`backend/`)** to a Node host (Render, Railway, Fly.io, or EC2):
+   - Build command: `npm install && npm run build`
+   - Start command: `npm start`
+   - Environment variables:
+     - `PORT=4000` (or platform-assigned port)
+     - `FRONTEND_ORIGIN=https://your-project.vercel.app` (supports comma-separated origins)
+2. **Deploy the Frontend (`frontend/`) on Vercel**:
+   - Import the GitHub repo (`Sagarmohite76/Aws_Platform`) in Vercel.
+   - Root Directory can be `frontend` (uses `frontend/vercel.json`) or `.` (uses root `vercel.json`).
+   - Add Environment Variable:
+     - `VITE_API_URL=https://your-deployed-backend-url`
+   - Deploy!
