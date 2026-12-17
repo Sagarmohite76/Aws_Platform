@@ -7,20 +7,6 @@ import { s3Routes } from './routes/s3Routes.js';
 import { servicesRoutes } from './routes/servicesRoutes.js';
 
 export async function buildApp(options?: { logger?: boolean }) {
-  const configuredOrigins = (process.env.FRONTEND_ORIGIN ?? 'http://localhost:5173')
-    .split(',')
-    .map((origin) => origin.trim().replace(/\/+$/, ''))
-    .filter(Boolean);
-
-  const allowedOrigins = Array.from(
-    new Set([
-      ...configuredOrigins,
-      'https://aws.sagarmohite.me',
-      'http://localhost:5173',
-      'http://127.0.0.1:5173',
-    ]),
-  );
-
   const app = Fastify({
     logger:
       options?.logger === false
@@ -35,7 +21,7 @@ export async function buildApp(options?: { logger?: boolean }) {
   });
 
   await app.register(cors, {
-    origin: allowedOrigins,
+    origin: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization', 'x-aws-session'],
   });

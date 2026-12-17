@@ -1,13 +1,7 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "rewrites": [
-    {
-      "source": "/",
-      "destination": "/api"
-    }
-  ],
   "functions": {
-    "api/**/*.ts": {
+    "api/[...route].ts": {
       "maxDuration": 30
     }
   }
