@@ -12,6 +12,8 @@ const app = Fastify({
 
 await configureApp(app);
 
-await app.listen({ port: PORT, host: HOST });
+if (!process.env.VERCEL) {
+  await app.listen({ port: PORT, host: HOST });
+}
 
 export default app;
