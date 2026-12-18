@@ -145,4 +145,28 @@ describe('AWS Student Console Backend API', () => {
     assert.equal(revokeSession(updated.sessionId), true);
     assert.equal(getActiveSession(updated.sessionId), null);
   });
+
+  it('serves Swagger UI and OpenAPI specification at /docs and /docs/json', async () => {
+    const app = await buildApp({ logger: false });
+    await app.ready();
+
+    const uiRes = await app.inject({ method: 'GET', url: '/docs' });
+    assert.ok(
+      uiRes.statusCode === 200 || uiRes.statusCode === 302,
+      `Expected 200 or 302 for /docs, got ${uiRes.statusCode}`,
+    );
+
+    const specRes = await app.inject({ method: 'GET', url: '/docs/json' });
+    assert.equal(specRes.statusCode, 200);
+    const spec = specRes.json();
+    assert.equal(spec.info.title, 'AWS Student Studio API');
+    assert.ok(spec.paths['/api/health']);
+    assert.ok(spec.paths['/api/aws/verify']);
+    assert.ok(spec.paths['/api/ecr/repositories']);
+    assert.ok(spec.paths['/api/eks/clusters']);
+    assert.ok(spec.paths['/api/billing/credits']);
+    assert.deepEqual(spec.paths['/api/s3/buckets'].get.tags, ['Amazon S3']);
+
+    await app.close();
+  });
 });
