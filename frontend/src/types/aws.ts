@@ -70,6 +70,16 @@ export interface AwsSessionInfo {
   connectedAt: string;
 }
 
+export interface VaultPublicMetadata {
+  vaultId: string;
+  profileName: string;
+  accountId: string;
+  arn: string;
+  region: string;
+  defaultBucket?: string;
+  lastUsedAt: string;
+}
+
 // S3
 export interface S3BucketSummary {
   name: string;

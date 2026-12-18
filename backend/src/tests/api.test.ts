@@ -8,6 +8,12 @@ import {
   revokeSession,
   updateSessionRegion,
 } from '../services/sessionStore.js';
+import {
+  decryptCredentialsWithPassword,
+  encryptCredentialsWithPassword,
+  hashVaultPassword,
+  verifyVaultPassword,
+} from '../services/vaultService.js';
 
 describe('AWS Student Console Backend API', () => {
   it('returns health status on GET /api/health', async () => {
@@ -165,7 +171,62 @@ describe('AWS Student Console Backend API', () => {
     assert.ok(spec.paths['/api/ecr/repositories']);
     assert.ok(spec.paths['/api/eks/clusters']);
     assert.ok(spec.paths['/api/billing/credits']);
+    assert.ok(spec.paths['/api/vault/status']);
+    assert.ok(spec.paths['/api/vault/save']);
+    assert.ok(spec.paths['/api/vault/login']);
     assert.deepEqual(spec.paths['/api/s3/buckets'].get.tags, ['Amazon S3']);
+
+    await app.close();
+  });
+
+  it('hashes passwords and encrypts/decrypts IAM keys with AES-256-GCM', () => {
+    const hash = hashVaultPassword('MyStrongPass123');
+    assert.ok(hash.startsWith('scrypt$'));
+    assert.equal(verifyVaultPassword('MyStrongPass123', hash), true);
+    assert.equal(verifyVaultPassword('WrongPass', hash), false);
+
+    const sampleCreds = {
+      accessKeyId: 'AKIAIOSFODNN7EXAMPLE',
+      secretAccessKey: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
+      region: 'us-east-1',
+      forcePathStyle: false,
+    };
+    const kdfSalt = '0123456789abcdef0123456789abcdef';
+    const encrypted = encryptCredentialsWithPassword(
+      sampleCreds,
+      'MyStrongPass123',
+      kdfSalt,
+    );
+
+    assert.ok(encrypted.startsWith('v1.'));
+    assert.equal(encrypted.includes('AKIAIOSFODNN7EXAMPLE'), false);
+    assert.equal(encrypted.includes('wJalrXUtnFEMI'), false);
+
+    const decrypted = decryptCredentialsWithPassword(
+      encrypted,
+      'MyStrongPass123',
+      kdfSalt,
+    );
+    assert.deepEqual(decrypted, sampleCreds);
+    assert.equal(
+      decryptCredentialsWithPassword(encrypted, 'WrongPass', kdfSalt),
+      null,
+    );
+  });
+
+  it('validates vault routes on GET /api/vault/status and POST /api/vault/login', async () => {
+    const app = await buildApp({ logger: false });
+
+    const statusRes = await app.inject({ method: 'GET', url: '/api/vault/status' });
+    assert.equal(statusRes.statusCode, 200);
+    assert.equal(typeof statusRes.json().configured, 'boolean');
+
+    const badLogin = await app.inject({
+      method: 'POST',
+      url: '/api/vault/login',
+      payload: { password: 'only-password-no-profile' },
+    });
+    assert.ok(badLogin.statusCode === 400 || badLogin.statusCode === 503);
 
     await app.close();
   });

@@ -87,7 +87,9 @@ export function createPendingVerification(
   });
 }
 
-export function activateVerificationToken(token: string): AwsSessionInfo | null {
+export function consumeVerificationToken(
+  token: string,
+): { credentials: AwsCredentialsInput; identity: AwsCallerIdentity } | null {
   const payload = unsealPayload(token);
   if (!payload || payload.type !== 'verify') {
     return null;
@@ -95,25 +97,42 @@ export function activateVerificationToken(token: string): AwsSessionInfo | null 
 
   // Mark verification token consumed in-memory (single-use on warm instances)
   revokedTokenIds.add(payload.jti);
+  return {
+    credentials: payload.credentials,
+    identity: payload.identity,
+  };
+}
 
+export function createActiveSession(
+  credentials: AwsCredentialsInput,
+  identity: AwsCallerIdentity,
+): AwsSessionInfo {
   const connectedAt = new Date().toISOString();
   const sessionId = sealPayload({
     type: 'session',
     jti: crypto.randomUUID(),
-    credentials: payload.credentials,
-    identity: payload.identity,
+    credentials,
+    identity,
     connectedAt,
     exp: Date.now() + SESSION_TTL_MS,
   });
 
   return {
     sessionId,
-    region: payload.credentials.region,
-    endpoint: payload.credentials.endpoint,
-    defaultBucket: payload.credentials.defaultBucket,
-    identity: payload.identity,
+    region: credentials.region,
+    endpoint: credentials.endpoint,
+    defaultBucket: credentials.defaultBucket,
+    identity,
     connectedAt,
   };
+}
+
+export function activateVerificationToken(token: string): AwsSessionInfo | null {
+  const verified = consumeVerificationToken(token);
+  if (!verified) {
+    return null;
+  }
+  return createActiveSession(verified.credentials, verified.identity);
 }
 
 export function getActiveSession(sessionId: string): ActiveSession | null {

@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import Fastify, { type FastifyInstance } from 'fastify';
 import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
@@ -7,6 +8,7 @@ import swaggerUi from '@fastify/swagger-ui';
 import { authRoutes } from './routes/authRoutes.js';
 import { s3Routes } from './routes/s3Routes.js';
 import { servicesRoutes } from './routes/servicesRoutes.js';
+import { vaultRoutes } from './routes/vaultRoutes.js';
 
 const PUBLIC_PATHS = new Set([
   '/',
@@ -15,10 +17,14 @@ const PUBLIC_PATHS = new Set([
   '/api/aws/verify',
   '/api/aws/activate',
   '/api/aws/disconnect',
+  '/api/vault/status',
+  '/api/vault/save',
+  '/api/vault/login',
 ]);
 
 function inferSwaggerTag(url: string): string {
   if (url === '/' || url === '/api' || url === '/api/health') return 'Health';
+  if (url.startsWith('/api/vault/')) return 'Credential Vault';
   if (url.startsWith('/api/aws/')) return 'Auth & Session';
   if (url.startsWith('/api/s3/')) return 'Amazon S3';
   if (url.startsWith('/api/lambda/')) return 'AWS Lambda';
@@ -59,7 +65,7 @@ export async function configureApp(app: FastifyInstance): Promise<FastifyInstanc
     if (!existingSchema.tags) {
       existingSchema.tags = [inferSwaggerTag(routeOptions.url)];
     }
-    if (!existingSchema.security && !PUBLIC_PATHS.has(routeOptions.url)) {
+    if (!existingSchema.security && !PUBLIC_PATHS.has(routeOptions.url) && !routeOptions.url.startsWith('/api/vault/')) {
       existingSchema.security = [{ AwsSessionAuth: [] }];
     }
     routeOptions.schema = existingSchema;
@@ -97,6 +103,7 @@ export async function configureApp(app: FastifyInstance): Promise<FastifyInstanc
       tags: [
         { name: 'Health', description: 'Service health & API links' },
         { name: 'Auth & Session', description: 'Verify AWS credentials & manage encrypted sessions' },
+        { name: 'Credential Vault', description: 'Encrypted PostgreSQL storage & password auto-login for IAM keys' },
         { name: 'Amazon S3', description: 'Buckets, permission tests & image storage' },
         { name: 'AWS Lambda', description: 'Serverless functions & test invocations' },
         { name: 'Amazon RDS', description: 'Relational DB instances, clusters & controls' },
@@ -134,6 +141,7 @@ export async function configureApp(app: FastifyInstance): Promise<FastifyInstanc
   app.get('/api/health', async () => healthPayload());
 
   await app.register(authRoutes);
+  await app.register(vaultRoutes);
   await app.register(s3Routes);
   await app.register(servicesRoutes);
 

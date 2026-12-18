@@ -21,6 +21,7 @@ import type {
   SqsMessageItem,
   SqsQueueSummary,
   StoredImageItem,
+  VaultPublicMetadata,
 } from '../types/aws';
 
 const API_BASE = (import.meta.env.VITE_API_URL ?? '').trim().replace(/\/+$/, '');
@@ -149,6 +150,47 @@ export async function getAwsOverview(sessionId: string): Promise<AwsVerifyResult
 
 export async function disconnectAwsSession(sessionId: string): Promise<void> {
   await apiFetch('/api/aws/disconnect', { method: 'POST', sessionId });
+}
+
+// Encrypted PostgreSQL Credential Vault
+export async function getVaultStatus(): Promise<{ configured: boolean }> {
+  try {
+    return await apiFetch<{ configured: boolean }>('/api/vault/status');
+  } catch {
+    return { configured: false };
+  }
+}
+
+export async function saveEncryptedVault(
+  verificationToken: string,
+  profileName: string,
+  password: string,
+): Promise<{ session: AwsSessionInfo; vault: VaultPublicMetadata }> {
+  return apiFetch('/api/vault/save', {
+    method: 'POST',
+    body: JSON.stringify({ verificationToken, profileName, password }),
+  });
+}
+
+export async function loginWithVaultPassword(params: {
+  vaultId?: string;
+  profileName?: string;
+  password: string;
+}): Promise<{ session: AwsSessionInfo; vault: VaultPublicMetadata }> {
+  return apiFetch('/api/vault/login', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+}
+
+export async function deleteSavedVault(
+  vaultId: string,
+  password: string,
+): Promise<void> {
+  await apiFetch(`/api/vault/${encodeURIComponent(vaultId)}`, {
+    method: 'DELETE',
+    body: JSON.stringify({ password }),
+  });
 }
 
 // S3
