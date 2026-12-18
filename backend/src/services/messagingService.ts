@@ -1,11 +1,23 @@
 import {
+  CreateQueueCommand,
+  DeleteMessageCommand,
+  DeleteQueueCommand,
   GetQueueAttributesCommand,
   ListQueuesCommand,
+  PurgeQueueCommand,
   ReceiveMessageCommand,
   SendMessageCommand,
   SQSClient,
 } from '@aws-sdk/client-sqs';
-import { ListTopicsCommand, PublishCommand, SNSClient } from '@aws-sdk/client-sns';
+import {
+  CreateTopicCommand,
+  DeleteTopicCommand,
+  ListSubscriptionsByTopicCommand,
+  ListTopicsCommand,
+  PublishCommand,
+  SNSClient,
+  SubscribeCommand,
+} from '@aws-sdk/client-sns';
 import { buildAwsClientConfig } from './awsClientFactory.js';
 import type { AwsCredentialsInput } from '../types/aws.js';
 
@@ -14,6 +26,7 @@ export interface SqsQueueSummary {
   queueName: string;
   approximateMessages: number;
   approximateMessagesNotVisible: number;
+  fifoQueue: boolean;
 }
 
 export interface SqsMessageItem {
@@ -27,6 +40,13 @@ export interface SnsTopicSummary {
   topicName: string;
 }
 
+export interface SnsSubscriptionSummary {
+  subscriptionArn: string;
+  protocol: string;
+  endpoint: string;
+  owner: string;
+}
+
 export async function listSqsQueues(
   credentials: AwsCredentialsInput,
 ): Promise<SqsQueueSummary[]> {
@@ -37,6 +57,7 @@ export async function listSqsQueues(
   return Promise.all(
     urls.map(async (queueUrl) => {
       const queueName = queueUrl.split('/').pop() || queueUrl;
+      const fifoQueue = queueName.endsWith('.fifo');
       try {
         const attrs = await client.send(
           new GetQueueAttributesCommand({
@@ -56,6 +77,7 @@ export async function listSqsQueues(
           approximateMessagesNotVisible: Number(
             attrs.Attributes?.ApproximateNumberOfMessagesNotVisible ?? 0,
           ),
+          fifoQueue,
         };
       } catch {
         return {
@@ -63,10 +85,50 @@ export async function listSqsQueues(
           queueName,
           approximateMessages: 0,
           approximateMessagesNotVisible: 0,
+          fifoQueue,
         };
       }
     }),
   );
+}
+
+export async function createSqsQueue(
+  credentials: AwsCredentialsInput,
+  queueName: string,
+  fifo = false,
+): Promise<{ queueUrl: string; queueName: string }> {
+  const client = new SQSClient(buildAwsClientConfig(credentials));
+  const normalizedName =
+    fifo && !queueName.endsWith('.fifo') ? `${queueName}.fifo` : queueName;
+
+  const res = await client.send(
+    new CreateQueueCommand({
+      QueueName: normalizedName,
+      Attributes: fifo
+        ? { FifoQueue: 'true', ContentBasedDeduplication: 'true' }
+        : undefined,
+    }),
+  );
+  return {
+    queueUrl: res.QueueUrl ?? '',
+    queueName: normalizedName,
+  };
+}
+
+export async function deleteSqsQueue(
+  credentials: AwsCredentialsInput,
+  queueUrl: string,
+): Promise<void> {
+  const client = new SQSClient(buildAwsClientConfig(credentials));
+  await client.send(new DeleteQueueCommand({ QueueUrl: queueUrl }));
+}
+
+export async function purgeSqsQueue(
+  credentials: AwsCredentialsInput,
+  queueUrl: string,
+): Promise<void> {
+  const client = new SQSClient(buildAwsClientConfig(credentials));
+  await client.send(new PurgeQueueCommand({ QueueUrl: queueUrl }));
 }
 
 export async function sendSqsMessage(
@@ -75,10 +137,12 @@ export async function sendSqsMessage(
   messageBody: string,
 ) {
   const client = new SQSClient(buildAwsClientConfig(credentials));
+  const isFifo = queueUrl.endsWith('.fifo');
   const res = await client.send(
     new SendMessageCommand({
       QueueUrl: queueUrl,
       MessageBody: messageBody,
+      ...(isFifo ? { MessageGroupId: 'default' } : {}),
     }),
   );
   return { messageId: res.MessageId ?? '' };
@@ -94,7 +158,7 @@ export async function receiveSqsMessages(
       QueueUrl: queueUrl,
       MaxNumberOfMessages: 10,
       WaitTimeSeconds: 1,
-      VisibilityTimeout: 5,
+      VisibilityTimeout: 10,
     }),
   );
 
@@ -103,6 +167,20 @@ export async function receiveSqsMessages(
     body: m.Body ?? '',
     receiptHandle: m.ReceiptHandle,
   }));
+}
+
+export async function deleteSqsMessage(
+  credentials: AwsCredentialsInput,
+  queueUrl: string,
+  receiptHandle: string,
+): Promise<void> {
+  const client = new SQSClient(buildAwsClientConfig(credentials));
+  await client.send(
+    new DeleteMessageCommand({
+      QueueUrl: queueUrl,
+      ReceiptHandle: receiptHandle,
+    }),
+  );
 }
 
 export async function listSnsTopics(
@@ -119,6 +197,63 @@ export async function listSnsTopics(
         topicName: topicArn.split(':').pop() || topicArn,
       };
     });
+}
+
+export async function createSnsTopic(
+  credentials: AwsCredentialsInput,
+  name: string,
+): Promise<SnsTopicSummary> {
+  const client = new SNSClient(buildAwsClientConfig(credentials));
+  const res = await client.send(new CreateTopicCommand({ Name: name }));
+  const topicArn = res.TopicArn ?? '';
+  return {
+    topicArn,
+    topicName: topicArn.split(':').pop() || name,
+  };
+}
+
+export async function deleteSnsTopic(
+  credentials: AwsCredentialsInput,
+  topicArn: string,
+): Promise<void> {
+  const client = new SNSClient(buildAwsClientConfig(credentials));
+  await client.send(new DeleteTopicCommand({ TopicArn: topicArn }));
+}
+
+export async function listSnsSubscriptions(
+  credentials: AwsCredentialsInput,
+  topicArn: string,
+): Promise<SnsSubscriptionSummary[]> {
+  const client = new SNSClient(buildAwsClientConfig(credentials));
+  const res = await client.send(
+    new ListSubscriptionsByTopicCommand({ TopicArn: topicArn }),
+  );
+  return (res.Subscriptions ?? []).map((sub) => ({
+    subscriptionArn: sub.SubscriptionArn ?? 'PendingConfirmation',
+    protocol: sub.Protocol ?? '',
+    endpoint: sub.Endpoint ?? '',
+    owner: sub.Owner ?? '',
+  }));
+}
+
+export async function subscribeSnsTopic(
+  credentials: AwsCredentialsInput,
+  topicArn: string,
+  protocol: string,
+  endpoint: string,
+): Promise<{ subscriptionArn: string }> {
+  const client = new SNSClient(buildAwsClientConfig(credentials));
+  const res = await client.send(
+    new SubscribeCommand({
+      TopicArn: topicArn,
+      Protocol: protocol,
+      Endpoint: endpoint,
+      ReturnSubscriptionArn: true,
+    }),
+  );
+  return {
+    subscriptionArn: res.SubscriptionArn ?? 'pending confirmation',
+  };
 }
 
 export async function publishSnsMessage(

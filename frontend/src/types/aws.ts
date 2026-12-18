@@ -1,6 +1,7 @@
 export type ServiceId =
   | 'overview'
   | 'billing'
+  | 'jenkins'
   | 's3'
   | 'lambda'
   | 'rds'
@@ -62,11 +63,25 @@ export interface AwsVerifyResult {
 
 export interface AwsSessionInfo {
   sessionId: string;
+  vaultId?: string;
+  iamValid?: boolean;
+  iamWarning?: string;
   region: string;
   endpoint?: string;
   defaultBucket?: string;
   identity: AwsCallerIdentity;
   connectedAt: string;
+}
+
+export interface JenkinsPipelineItem {
+  id: string;
+  pipelineName: string;
+  repoUrl?: string;
+  branch: string;
+  notes?: string;
+  scriptContent: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface VaultPublicMetadata {
@@ -109,6 +124,14 @@ export interface StoredImageItem {
   eTag?: string;
   url: string;
   s3Uri: string;
+  isImage?: boolean;
+}
+
+export interface S3BucketSettings {
+  bucket: string;
+  versioning: 'Enabled' | 'Suspended' | 'Disabled' | 'Unknown';
+  blockPublicAccess: boolean | null;
+  encryptionAlgorithm?: string;
 }
 
 // Lambda
@@ -126,6 +149,14 @@ export interface LambdaFunctionSummary {
   architectures: string[];
   state?: string;
   envKeys: string[];
+}
+
+export interface LambdaFunctionDetail extends LambdaFunctionSummary {
+  stateReason?: string;
+  ephemeralStorageMb: number;
+  envVariables: Record<string, string>;
+  layers: string[];
+  tags: Record<string, string>;
 }
 
 export interface LambdaInvokeResult {
@@ -156,6 +187,8 @@ export interface RdsInstanceSummary {
   publiclyAccessible: boolean;
   availabilityZone?: string;
   freeTierEligibleClass: boolean;
+  vpcSecurityGroupIds: string[];
+  parameterGroup?: string;
   connectionTemplate?: string;
 }
 
@@ -170,13 +203,26 @@ export interface RdsClusterSummary {
   databaseName?: string;
 }
 
+export interface RdsSnapshotSummary {
+  dbSnapshotIdentifier: string;
+  dbInstanceIdentifier: string;
+  engine: string;
+  status: string;
+  allocatedStorageGb: number;
+  snapshotType: string;
+  snapshotCreateTime?: string;
+}
+
 // DynamoDB
 export interface DynamoTableSummary {
   tableName: string;
+  tableArn?: string;
   status: string;
   itemCount: number;
   tableSizeBytes: number;
   billingMode: string;
+  gsiCount: number;
+  streamEnabled: boolean;
   keySchema: Array<{ attributeName: string; keyType: string }>;
   attributeDefinitions: Array<{ attributeName: string; attributeType: string }>;
 }
@@ -193,7 +239,61 @@ export interface Ec2InstanceSummary {
   vpcId?: string;
   subnetId?: string;
   platform: string;
+  architecture?: string;
+  keyName?: string;
+  securityGroups: Array<{ groupId: string; groupName: string }>;
+  ebsVolumeIds: string[];
   launchTime?: string;
+}
+
+export interface SecurityGroupRuleItem {
+  protocol: string;
+  fromPort?: number;
+  toPort?: number;
+  cidrIp?: string;
+  ipv6Cidr?: string;
+  referencedGroupId?: string;
+  description?: string;
+}
+
+export interface Ec2SecurityGroupSummary {
+  groupId: string;
+  groupName: string;
+  vpcId?: string;
+  description?: string;
+  inboundRuleCount: number;
+  outboundRuleCount: number;
+  inboundRules: SecurityGroupRuleItem[];
+  outboundRules: SecurityGroupRuleItem[];
+}
+
+export interface Ec2KeyPairSummary {
+  keyPairId: string;
+  keyName: string;
+  keyType?: string;
+}
+
+export interface Ec2ElasticIpSummary {
+  allocationId: string;
+  publicIp: string;
+  associationId?: string;
+  instanceId?: string;
+  networkInterfaceId?: string;
+  privateIpAddress?: string;
+  domain?: string;
+  name?: string;
+}
+
+export type PemScopeType = 'instance_id' | 'key_name';
+
+export interface Ec2PemKeyMetadata {
+  id: string;
+  scopeType: PemScopeType;
+  scopeValue: string;
+  keyLabel: string;
+  fileName: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 // SQS & SNS
@@ -202,6 +302,7 @@ export interface SqsQueueSummary {
   queueName: string;
   approximateMessages: number;
   approximateMessagesNotVisible: number;
+  fifoQueue: boolean;
 }
 
 export interface SqsMessageItem {
@@ -215,6 +316,13 @@ export interface SnsTopicSummary {
   topicName: string;
 }
 
+export interface SnsSubscriptionSummary {
+  subscriptionArn: string;
+  protocol: string;
+  endpoint: string;
+  owner: string;
+}
+
 // Logs & IAM
 export interface LogGroupSummary {
   logGroupName: string;
@@ -223,9 +331,15 @@ export interface LogGroupSummary {
   creationTime?: string;
 }
 
+export interface LogStreamSummary {
+  logStreamName: string;
+  lastEventTimestamp?: string;
+}
+
 export interface LogEventEntry {
   timestamp: string;
   message: string;
+  logStreamName?: string;
 }
 
 // ECR & EKS
@@ -243,6 +357,12 @@ export interface EcrImageSummary {
   imageTags: string[];
   imageSizeInBytes: number;
   imagePushedAt?: string;
+}
+
+export interface EcrScanSummary {
+  status: string;
+  description?: string;
+  findingSeverityCounts: Record<string, number>;
 }
 
 export interface EksNodegroupSummary {
@@ -265,6 +385,8 @@ export interface EksClusterSummary {
   endpoint?: string;
   vpcId?: string;
   createdAt?: string;
+  addons: string[];
+  fargateProfiles: string[];
   nodegroups: EksNodegroupSummary[];
 }
 
@@ -275,6 +397,27 @@ export interface ServiceSpendItem {
   creditsAppliedUsd: number;
   netCostUsd: number;
   sharePercent: number;
+}
+
+export interface DailySpendItem {
+  date: string;
+  usageUsd: number;
+  creditsAppliedUsd: number;
+  netUsd: number;
+}
+
+export interface AwsCreditItem {
+  creditId: string;
+  creditType: string;
+  description: string;
+  initialAmountUsd: number;
+  remainingAmountUsd: number;
+  estimatedAmountUsd?: number;
+  currencyCode: string;
+  creditStatus: string;
+  startDate?: string;
+  endDate?: string;
+  applicableProductNames: string[];
 }
 
 export interface AwsBudgetSummary {
@@ -300,12 +443,18 @@ export interface CreditsAndBillingReport {
   periodStart: string;
   periodEnd: string;
   currency: string;
+  awsCreditsAvailable: boolean;
+  awsCreditsMessage?: string;
+  awsCreditsTotalInitialUsd: number;
+  awsCreditsTotalRemainingUsd: number;
+  awsCredits: AwsCreditItem[];
   costExplorerAvailable: boolean;
   costExplorerMessage?: string;
   grossUsageUsd: number;
   creditsUsedMtdUsd: number;
   netCostMtdUsd: number;
   serviceBreakdown: ServiceSpendItem[];
+  dailyTrend: DailySpendItem[];
   budgetsAvailable: boolean;
   budgetsMessage?: string;
   budgets: AwsBudgetSummary[];
@@ -321,4 +470,6 @@ export interface IamSummary {
   attachedPolicies: Array<{ policyName: string; policyArn: string }>;
   groups: Array<{ groupName: string; arn: string }>;
   rolesCount: number;
+  users?: Array<{ userName: string; arn: string; createDate?: string }>;
+  roles?: Array<{ roleName: string; arn: string; createDate?: string }>;
 }

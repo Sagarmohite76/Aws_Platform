@@ -91,6 +91,9 @@ export interface AwsVerifyResult {
 
 export interface AwsSessionInfo {
   sessionId: string;
+  vaultId?: string;
+  iamValid?: boolean;
+  iamWarning?: string;
   region: string;
   endpoint?: string;
   defaultBucket?: string;

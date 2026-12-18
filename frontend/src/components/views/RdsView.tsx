@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
+  Camera,
   Check,
   Copy,
   Database,
@@ -7,19 +8,24 @@ import {
   Play,
   Plus,
   RefreshCw,
+  RotateCw,
   Square,
+  Trash2,
   X,
   XCircle,
 } from 'lucide-react';
+import { CustomSelect } from '../CustomSelect';
 import {
   controlRdsInstance,
   createFreeTierRdsInstance,
+  createRdsSnapshot,
   listRdsResources,
 } from '../../api/client';
 import type {
   AwsSessionInfo,
   RdsClusterSummary,
   RdsInstanceSummary,
+  RdsSnapshotSummary,
 } from '../../types/aws';
 
 interface RdsViewProps {
@@ -30,8 +36,10 @@ interface RdsViewProps {
 export function RdsView({ session, onSessionExpired }: RdsViewProps) {
   const [instances, setInstances] = useState<RdsInstanceSummary[]>([]);
   const [clusters, setClusters] = useState<RdsClusterSummary[]>([]);
+  const [snapshots, setSnapshots] = useState<RdsSnapshotSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
@@ -45,6 +53,11 @@ export function RdsView({ session, onSessionExpired }: RdsViewProps) {
   const [dbName, setDbName] = useState('appdb');
   const [publicAccess, setPublicAccess] = useState(true);
 
+  // Snapshot modal
+  const [snapshotTarget, setSnapshotTarget] = useState<string | null>(null);
+  const [snapshotName, setSnapshotName] = useState('');
+  const [creatingSnap, setCreatingSnap] = useState(false);
+
   const loadRds = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -52,6 +65,7 @@ export function RdsView({ session, onSessionExpired }: RdsViewProps) {
       const data = await listRdsResources(session.sessionId);
       setInstances(data.instances);
       setClusters(data.clusters);
+      setSnapshots(data.snapshots ?? []);
     } catch (err) {
       if ((err as { status?: number })?.status === 401) {
         onSessionExpired();
@@ -67,13 +81,17 @@ export function RdsView({ session, onSessionExpired }: RdsViewProps) {
     loadRds();
   }, [loadRds, session.region]);
 
-  async function handleControl(id: string, action: 'start' | 'stop') {
+  async function handleControl(
+    id: string,
+    action: 'start' | 'stop' | 'reboot' | 'delete',
+  ) {
     setBusyId(id);
     setError(null);
     setSuccessMsg(null);
     try {
       const res = await controlRdsInstance(session.sessionId, id, action);
       setSuccessMsg(`RDS instance "${id}" is now ${res.status}.`);
+      setConfirmDeleteId(null);
       await loadRds();
     } catch (err) {
       if ((err as { status?: number })?.status === 401) {
@@ -117,6 +135,34 @@ export function RdsView({ session, onSessionExpired }: RdsViewProps) {
     }
   }
 
+  async function handleCreateSnapshot(e: FormEvent) {
+    e.preventDefault();
+    if (!snapshotTarget) return;
+    setCreatingSnap(true);
+    setError(null);
+    setSuccessMsg(null);
+    try {
+      const snap = await createRdsSnapshot(
+        session.sessionId,
+        snapshotTarget,
+        snapshotName.trim(),
+      );
+      setSuccessMsg(
+        `Creating DB snapshot "${snap.dbSnapshotIdentifier}" (${snap.status}).`,
+      );
+      setSnapshotTarget(null);
+      await loadRds();
+    } catch (err) {
+      if ((err as { status?: number })?.status === 401) {
+        onSessionExpired();
+        return;
+      }
+      setError(err instanceof Error ? err.message : 'Failed to create snapshot.');
+    } finally {
+      setCreatingSnap(false);
+    }
+  }
+
   async function copyText(text: string, id: string) {
     try {
       await navigator.clipboard.writeText(text);
@@ -133,7 +179,7 @@ export function RdsView({ session, onSessionExpired }: RdsViewProps) {
         <div>
           <h3>Amazon RDS Instances ({instances.length})</h3>
           <p className="muted">
-            Inspect endpoints, copy connection templates, start/stop instances to save credits, or launch a Free-Tier lab DB.
+            Inspect endpoints, VPC security groups, take manual snapshots, or start/stop/reboot/delete instances.
           </p>
         </div>
         <div className="toolbar-right">
@@ -235,13 +281,18 @@ export function RdsView({ session, onSessionExpired }: RdsViewProps) {
                   </strong>
                 </div>
                 <div className="spec-box">
-                  <span className="muted-xs">Public Access</span>
-                  <strong>{db.publiclyAccessible ? 'Yes (Check SG)' : 'Private VPC'}</strong>
+                  <span className="muted-xs">Public / Parameter Group</span>
+                  <strong>
+                    {db.publiclyAccessible ? 'Public' : 'Private VPC'}
+                    {db.parameterGroup ? ` • ${db.parameterGroup}` : ''}
+                  </strong>
                 </div>
                 <div className="spec-box">
-                  <span className="muted-xs">AZ / Multi-AZ</span>
-                  <strong>
-                    {db.availabilityZone || '-'} {db.multiAZ ? '(Multi-AZ)' : '(Single-AZ)'}
+                  <span className="muted-xs">Security Groups</span>
+                  <strong className="mono">
+                    {db.vpcSecurityGroupIds.length > 0
+                      ? db.vpcSecurityGroupIds.join(', ')
+                      : db.availabilityZone || '-'}
                   </strong>
                 </div>
               </div>
@@ -273,27 +324,111 @@ export function RdsView({ session, onSessionExpired }: RdsViewProps) {
                 {db.status === 'stopped' && (
                   <button
                     type="button"
-                    className="btn btn-success btn-sm"
+                    className="ec2-btn start"
                     disabled={busyId === db.dbInstanceIdentifier}
                     onClick={() => handleControl(db.dbInstanceIdentifier, 'start')}
                   >
-                    <Play size={14} /> Start DB
+                    <Play size={13} /> Start
                   </button>
                 )}
                 {db.status === 'available' && (
+                  <>
+                    <button
+                      type="button"
+                      className="ec2-btn reboot"
+                      disabled={busyId === db.dbInstanceIdentifier}
+                      onClick={() => handleControl(db.dbInstanceIdentifier, 'reboot')}
+                    >
+                      <RotateCw size={13} /> Reboot
+                    </button>
+                    <button
+                      type="button"
+                      className="ec2-btn stop"
+                      disabled={busyId === db.dbInstanceIdentifier}
+                      onClick={() => handleControl(db.dbInstanceIdentifier, 'stop')}
+                    >
+                      <Square size={13} /> Stop
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  className="ec2-btn reboot"
+                  onClick={() => {
+                    setSnapshotTarget(db.dbInstanceIdentifier);
+                    setSnapshotName(`${db.dbInstanceIdentifier}-snap-${Date.now().toString().slice(-4)}`);
+                  }}
+                >
+                  <Camera size={13} /> Snapshot
+                </button>
+                {confirmDeleteId === db.dbInstanceIdentifier ? (
+                  <div className="confirm-delete">
+                    <button
+                      type="button"
+                      className="btn-chip danger"
+                      disabled={busyId === db.dbInstanceIdentifier}
+                      onClick={() => handleControl(db.dbInstanceIdentifier, 'delete')}
+                    >
+                      Confirm Delete
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-chip"
+                      onClick={() => setConfirmDeleteId(null)}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
                   <button
                     type="button"
-                    className="btn btn-danger-outline btn-sm"
-                    disabled={busyId === db.dbInstanceIdentifier}
-                    onClick={() => handleControl(db.dbInstanceIdentifier, 'stop')}
+                    className="ec2-btn stop"
+                    disabled={busyId === db.dbInstanceIdentifier || db.status === 'deleting'}
+                    onClick={() => setConfirmDeleteId(db.dbInstanceIdentifier)}
                   >
-                    <Square size={14} /> Stop DB (Save Credits)
+                    <Trash2 size={13} /> Delete
                   </button>
                 )}
               </div>
             </article>
           ))}
         </div>
+      )}
+
+      {snapshots.length > 0 && (
+        <section className="card">
+          <h3>Manual DB Snapshots ({snapshots.length})</h3>
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Snapshot</th>
+                  <th>Source DB</th>
+                  <th>Engine</th>
+                  <th>Status</th>
+                  <th>Storage</th>
+                  <th>Created</th>
+                </tr>
+              </thead>
+              <tbody>
+                {snapshots.map((s) => (
+                  <tr key={s.dbSnapshotIdentifier}>
+                    <td>{s.dbSnapshotIdentifier}</td>
+                    <td>{s.dbInstanceIdentifier}</td>
+                    <td>{s.engine}</td>
+                    <td>{s.status}</td>
+                    <td>{s.allocatedStorageGb} GB</td>
+                    <td className="mono">
+                      {s.snapshotCreateTime
+                        ? new Date(s.snapshotCreateTime).toLocaleDateString()
+                        : '-'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
       )}
 
       {clusters.length > 0 && (
@@ -326,6 +461,46 @@ export function RdsView({ session, onSessionExpired }: RdsViewProps) {
         </section>
       )}
 
+      {snapshotTarget && (
+        <div className="modal-backdrop" onClick={() => setSnapshotTarget(null)}>
+          <div className="modal-card modal-sm" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <div>
+                <h3>Create Manual Snapshot</h3>
+                <p className="muted">Source instance: {snapshotTarget}</p>
+              </div>
+              <button type="button" className="icon-btn" onClick={() => setSnapshotTarget(null)}>
+                <X size={20} />
+              </button>
+            </div>
+            <form onSubmit={handleCreateSnapshot} className="modal-form">
+              <div className="field">
+                <label htmlFor="snapName">Snapshot Identifier</label>
+                <input
+                  id="snapName"
+                  type="text"
+                  value={snapshotName}
+                  onChange={(e) => setSnapshotName(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="modal-footer">
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => setSnapshotTarget(null)}
+                >
+                  Cancel
+                </button>
+                <button type="submit" className="btn btn-primary" disabled={creatingSnap}>
+                  {creatingSnap ? 'Creating...' : 'Create Snapshot'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {showCreateModal && (
         <div className="modal-backdrop" onClick={() => setShowCreateModal(false)}>
           <div className="modal-card modal-sm" onClick={(e) => e.stopPropagation()}>
@@ -356,17 +531,19 @@ export function RdsView({ session, onSessionExpired }: RdsViewProps) {
               <div className="two-col">
                 <div className="field">
                   <label htmlFor="dbEngine">Engine</label>
-                  <select
+                  <CustomSelect
                     id="dbEngine"
+                    icon={<Database size={14} />}
                     value={engine}
-                    onChange={(e) =>
-                      setEngine(e.target.value as 'postgres' | 'mysql' | 'mariadb')
+                    onChange={(val) =>
+                      setEngine(val as 'postgres' | 'mysql' | 'mariadb')
                     }
-                  >
-                    <option value="postgres">PostgreSQL</option>
-                    <option value="mysql">MySQL</option>
-                    <option value="mariadb">MariaDB</option>
-                  </select>
+                    options={[
+                      { value: 'postgres', label: 'PostgreSQL', badge: '5432' },
+                      { value: 'mysql', label: 'MySQL', badge: '3306' },
+                      { value: 'mariadb', label: 'MariaDB', badge: '3306' },
+                    ]}
+                  />
                 </div>
                 <div className="field">
                   <label htmlFor="dbName">Initial Database Name</label>

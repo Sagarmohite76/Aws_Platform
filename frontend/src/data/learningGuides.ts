@@ -420,4 +420,38 @@ export const SERVICE_GUIDES: Record<Exclude<ServiceId, 'overview'>, ServiceLearn
       'Review the Live Active Resources scanner to shut down idle EC2, RDS, or EKS labs.',
     ],
   },
+  jenkins: {
+    id: 'jenkins',
+    title: 'Jenkins Pipelines Vault (Encrypted CI/CD Storage)',
+    tagline: 'Store declarative Jenkinsfiles encrypted per Vault user—remains accessible even if AWS IAM keys expire.',
+    concepts: [
+      'Each Jenkinsfile is encrypted with AES-256-GCM bound to your specific Vault profile in PostgreSQL.',
+      'Even if your AWS IAM access keys expire or are rotated, Vault login still unlocks your stored pipelines.',
+      'Temporary AWS sessions do not have access to this private CI/CD pipeline vault.',
+    ],
+    freeTierTip:
+      'Keep reusable ECR Docker build/push and EC2 SSH deploy Jenkinsfiles here so you never lose your CI/CD scripts across server rebuilds.',
+    iamPolicyJson: JSON.stringify(
+      {
+        Version: '2012-10-17',
+        Statement: [
+          {
+            Effect: 'Allow',
+            Action: ['ecr:GetAuthorizationToken', 'ecr:BatchCheckLayerAvailability', 'ecr:PutImage'],
+            Resource: '*',
+          },
+        ],
+      },
+      null,
+      2,
+    ),
+    cliExamples: [
+      'aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin <account-id>.dkr.ecr.us-east-1.amazonaws.com',
+    ],
+    labSteps: [
+      'Create or paste a Jenkinsfile pipeline and click Save to Vault.',
+      'Copy or download the Jenkinsfile anytime from any machine using your Vault login.',
+      'If IAM keys expire later, sign back in with Vault Login to retrieve or export your pipelines.',
+    ],
+  },
 };

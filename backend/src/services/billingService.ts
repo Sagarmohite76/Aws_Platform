@@ -1,3 +1,4 @@
+import { BillingClient, GetCreditsCommand } from '@aws-sdk/client-billing';
 import {
   CostExplorerClient,
   GetCostAndUsageCommand,
@@ -5,8 +6,7 @@ import {
 import { BudgetsClient, DescribeBudgetsCommand } from '@aws-sdk/client-budgets';
 import { listEc2Instances } from './ec2Service.js';
 import { listRdsResources } from './rdsService.js';
-import { listEksClusters } from './containersService.js';
-import { listEcrRepositories } from './containersService.js';
+import { listEcrRepositories, listEksClusters } from './containersService.js';
 import { listS3Buckets } from './s3Service.js';
 import { listLambdaFunctions } from './lambdaService.js';
 import { buildAwsClientConfig, formatAwsError } from './awsClientFactory.js';
@@ -18,6 +18,27 @@ export interface ServiceSpendItem {
   creditsAppliedUsd: number;
   netCostUsd: number;
   sharePercent: number;
+}
+
+export interface DailySpendItem {
+  date: string;
+  usageUsd: number;
+  creditsAppliedUsd: number;
+  netUsd: number;
+}
+
+export interface AwsCreditItem {
+  creditId: string;
+  creditType: string;
+  description: string;
+  initialAmountUsd: number;
+  remainingAmountUsd: number;
+  estimatedAmountUsd?: number;
+  currencyCode: string;
+  creditStatus: string;
+  startDate?: string;
+  endDate?: string;
+  applicableProductNames: string[];
 }
 
 export interface AwsBudgetSummary {
@@ -43,12 +64,18 @@ export interface CreditsAndBillingReport {
   periodStart: string;
   periodEnd: string;
   currency: string;
+  awsCreditsAvailable: boolean;
+  awsCreditsMessage?: string;
+  awsCreditsTotalInitialUsd: number;
+  awsCreditsTotalRemainingUsd: number;
+  awsCredits: AwsCreditItem[];
   costExplorerAvailable: boolean;
   costExplorerMessage?: string;
   grossUsageUsd: number;
   creditsUsedMtdUsd: number;
   netCostMtdUsd: number;
   serviceBreakdown: ServiceSpendItem[];
+  dailyTrend: DailySpendItem[];
   budgetsAvailable: boolean;
   budgetsMessage?: string;
   budgets: AwsBudgetSummary[];
@@ -69,6 +96,16 @@ function getMonthToDateWindow(): { start: string; end: string } {
   return { start, end };
 }
 
+function getLast14DaysWindow(): { start: string; end: string } {
+  const now = new Date();
+  const tomorrow = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1));
+  const twoWeeksAgo = new Date(tomorrow.getTime() - 14 * 24 * 60 * 60 * 1000);
+  return {
+    start: twoWeeksAgo.toISOString().slice(0, 10),
+    end: tomorrow.toISOString().slice(0, 10),
+  };
+}
+
 function roundUsd(val: number): number {
   return Math.round(val * 10000) / 10000;
 }
@@ -78,12 +115,64 @@ export async function getCreditsAndBillingReport(
   identity: AwsCallerIdentity,
 ): Promise<CreditsAndBillingReport> {
   const { start, end } = getMonthToDateWindow();
+  const dailyWin = getLast14DaysWindow();
 
-  // Cost Explorer & Budgets endpoints live in us-east-1 globally
+  // Cost Explorer, Billing & Budgets endpoints live in us-east-1 globally
   const billingConfig = {
     ...buildAwsClientConfig(credentials),
     region: 'us-east-1',
   };
+
+  // 0. Query live AWS Credits via @aws-sdk/client-billing (GetCreditsCommand)
+  let awsCreditsAvailable = false;
+  let awsCreditsMessage: string | undefined;
+  let awsCredits: AwsCreditItem[] = [];
+  let awsCreditsTotalInitialUsd = 0;
+  let awsCreditsTotalRemainingUsd = 0;
+
+  try {
+    const billingClient = new BillingClient(billingConfig);
+    const now = new Date();
+    const oneYearAgo = new Date(now.getTime() - 360 * 24 * 60 * 60 * 1000);
+    const credRes = await billingClient.send(
+      new GetCreditsCommand({
+        accountId: identity.accountId,
+        startDate: oneYearAgo,
+        endDate: now,
+      }),
+    );
+
+    awsCredits = (credRes.credits ?? []).map((c) => {
+      const initial = Number(c.initialAmount?.currencyAmount ?? 0);
+      const remaining = Number(c.remainingAmount?.currencyAmount ?? 0);
+      const estimated = c.estimatedAmount?.currencyAmount
+        ? Number(c.estimatedAmount.currencyAmount)
+        : undefined;
+      awsCreditsTotalInitialUsd += initial;
+      awsCreditsTotalRemainingUsd += remaining;
+
+      return {
+        creditId: c.creditId ?? '',
+        creditType: c.creditType ?? 'Promotion',
+        description: c.description ?? 'AWS Credit',
+        initialAmountUsd: roundUsd(initial),
+        remainingAmountUsd: roundUsd(remaining),
+        estimatedAmountUsd: estimated !== undefined ? roundUsd(estimated) : undefined,
+        currencyCode:
+          c.remainingAmount?.currencyCode ??
+          c.initialAmount?.currencyCode ??
+          'USD',
+        creditStatus: c.creditStatus ?? 'ENABLED',
+        startDate: c.startDate?.toISOString(),
+        endDate: c.endDate?.toISOString(),
+        applicableProductNames: c.applicableProductNames ?? [],
+      };
+    });
+
+    awsCreditsAvailable = true;
+  } catch (err) {
+    awsCreditsMessage = formatAwsError(err, 'AWS Billing Credits (billing:GetCredits)').message;
+  }
 
   let costExplorerAvailable = false;
   let costExplorerMessage: string | undefined;
@@ -92,19 +181,52 @@ export async function getCreditsAndBillingReport(
   let netCostMtdUsd = 0;
   let currency = 'USD';
   let serviceBreakdown: ServiceSpendItem[] = [];
+  let dailyTrend: DailySpendItem[] = [];
 
   try {
     const ce = new CostExplorerClient(billingConfig);
 
-    // 1. Query MTD totals grouped by RECORD_TYPE (Usage vs Credit vs Refund/Tax)
-    const recordRes = await ce.send(
-      new GetCostAndUsageCommand({
-        TimePeriod: { Start: start, End: end },
-        Granularity: 'MONTHLY',
-        Metrics: ['UnblendedCost'],
-        GroupBy: [{ Type: 'DIMENSION', Key: 'RECORD_TYPE' }],
-      }),
-    );
+    // 1. Query MTD totals + 14-day daily trend grouped by RECORD_TYPE
+    const [recordRes, dailyRes, usageBySvcRes, creditsBySvcRes] = await Promise.all([
+      ce.send(
+        new GetCostAndUsageCommand({
+          TimePeriod: { Start: start, End: end },
+          Granularity: 'MONTHLY',
+          Metrics: ['UnblendedCost'],
+          GroupBy: [{ Type: 'DIMENSION', Key: 'RECORD_TYPE' }],
+        }),
+      ),
+      ce.send(
+        new GetCostAndUsageCommand({
+          TimePeriod: { Start: dailyWin.start, End: dailyWin.end },
+          Granularity: 'DAILY',
+          Metrics: ['UnblendedCost'],
+          GroupBy: [{ Type: 'DIMENSION', Key: 'RECORD_TYPE' }],
+        }),
+      ),
+      ce.send(
+        new GetCostAndUsageCommand({
+          TimePeriod: { Start: start, End: end },
+          Granularity: 'MONTHLY',
+          Metrics: ['UnblendedCost'],
+          GroupBy: [{ Type: 'DIMENSION', Key: 'SERVICE' }],
+          Filter: {
+            Dimensions: { Key: 'RECORD_TYPE', Values: ['Usage'] },
+          },
+        }),
+      ),
+      ce.send(
+        new GetCostAndUsageCommand({
+          TimePeriod: { Start: start, End: end },
+          Granularity: 'MONTHLY',
+          Metrics: ['UnblendedCost'],
+          GroupBy: [{ Type: 'DIMENSION', Key: 'SERVICE' }],
+          Filter: {
+            Dimensions: { Key: 'RECORD_TYPE', Values: ['Credit'] },
+          },
+        }),
+      ),
+    ]);
 
     for (const period of recordRes.ResultsByTime ?? []) {
       for (const group of period.Groups ?? []) {
@@ -113,7 +235,6 @@ export async function getCreditsAndBillingReport(
         currency = group.Metrics?.UnblendedCost?.Unit ?? currency;
 
         if (recordType === 'Credit') {
-          // AWS represents applied credits as negative amounts
           creditsUsedMtdUsd += Math.abs(amt);
         } else if (recordType === 'Usage') {
           grossUsageUsd += amt;
@@ -122,37 +243,27 @@ export async function getCreditsAndBillingReport(
       }
     }
 
-    // 2. Query MTD Usage vs Credits grouped by SERVICE
-    const [usageBySvcRes, creditsBySvcRes] = await Promise.all([
-      ce.send(
-        new GetCostAndUsageCommand({
-          TimePeriod: { Start: start, End: end },
-          Granularity: 'MONTHLY',
-          Metrics: ['UnblendedCost'],
-          GroupBy: [{ Type: 'DIMENSION', Key: 'SERVICE' }],
-          Filter: {
-            Dimensions: {
-              Key: 'RECORD_TYPE',
-              Values: ['Usage'],
-            },
-          },
-        }),
-      ),
-      ce.send(
-        new GetCostAndUsageCommand({
-          TimePeriod: { Start: start, End: end },
-          Granularity: 'MONTHLY',
-          Metrics: ['UnblendedCost'],
-          GroupBy: [{ Type: 'DIMENSION', Key: 'SERVICE' }],
-          Filter: {
-            Dimensions: {
-              Key: 'RECORD_TYPE',
-              Values: ['Credit'],
-            },
-          },
-        }),
-      ),
-    ]);
+    dailyTrend = (dailyRes.ResultsByTime ?? []).map((period) => {
+      let usage = 0;
+      let credits = 0;
+      let net = 0;
+      for (const group of period.Groups ?? []) {
+        const recordType = group.Keys?.[0] ?? '';
+        const amt = Number(group.Metrics?.UnblendedCost?.Amount ?? 0);
+        if (recordType === 'Credit') {
+          credits += Math.abs(amt);
+        } else if (recordType === 'Usage') {
+          usage += amt;
+        }
+        net += amt;
+      }
+      return {
+        date: period.TimePeriod?.Start ?? '',
+        usageUsd: roundUsd(usage),
+        creditsAppliedUsd: roundUsd(credits),
+        netUsd: roundUsd(Math.max(0, net)),
+      };
+    });
 
     const serviceMap = new Map<
       string,
@@ -208,7 +319,10 @@ export async function getCreditsAndBillingReport(
 
     costExplorerAvailable = true;
   } catch (err) {
-    costExplorerMessage = formatAwsError(err, 'AWS Cost Explorer (ce:GetCostAndUsage)').message;
+    costExplorerMessage = formatAwsError(
+      err,
+      'AWS Cost Explorer (ce:GetCostAndUsage)',
+    ).message;
   }
 
   // 3. Query AWS Budgets if permitted
@@ -243,7 +357,11 @@ export async function getCreditsAndBillingReport(
   const activeResourceBurn: ActiveResourceBurnItem[] = [];
   const [ec2List, rdsRes, eksList, ecrList, s3List, lambdaList] = await Promise.all([
     listEc2Instances(credentials).catch(() => []),
-    listRdsResources(credentials).catch(() => ({ instances: [], clusters: [] })),
+    listRdsResources(credentials).catch(() => ({
+      instances: [],
+      clusters: [],
+      snapshots: [],
+    })),
     listEksClusters(credentials).catch(() => []),
     listEcrRepositories(credentials).catch(() => []),
     listS3Buckets(credentials).catch(() => []),
@@ -346,18 +464,24 @@ export async function getCreditsAndBillingReport(
     periodStart: start,
     periodEnd: end,
     currency,
+    awsCreditsAvailable,
+    awsCreditsMessage,
+    awsCreditsTotalInitialUsd: roundUsd(awsCreditsTotalInitialUsd),
+    awsCreditsTotalRemainingUsd: roundUsd(awsCreditsTotalRemainingUsd),
+    awsCredits,
     costExplorerAvailable,
     costExplorerMessage,
     grossUsageUsd: roundUsd(grossUsageUsd),
     creditsUsedMtdUsd: roundUsd(creditsUsedMtdUsd),
     netCostMtdUsd: roundUsd(Math.max(0, netCostMtdUsd)),
     serviceBreakdown,
+    dailyTrend,
     budgetsAvailable,
     budgetsMessage,
     budgets,
     activeResourceBurn,
     estimatedActiveMonthlyUsd,
     creditBalanceApiNote:
-      'AWS does not expose total remaining promotional credit wallet balance over IAM/SDK APIs. Enter your total credit allowance below to calculate remaining credits against live Cost Explorer credit usage.',
+      'Live promotional credits are queried via AWS Billing GetCredits API (billing:GetCredits + IAM Billing Access). You can also enter an allowance manually as a fallback calculator.',
   };
 }

@@ -1,10 +1,12 @@
 import {
   CreateTableCommand,
   DeleteItemCommand,
+  DeleteTableCommand,
   DescribeTableCommand,
   DynamoDBClient,
   ListTablesCommand,
   PutItemCommand,
+  QueryCommand,
   ScanCommand,
 } from '@aws-sdk/client-dynamodb';
 import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
@@ -13,10 +15,13 @@ import type { AwsCredentialsInput } from '../types/aws.js';
 
 export interface DynamoTableSummary {
   tableName: string;
+  tableArn?: string;
   status: string;
   itemCount: number;
   tableSizeBytes: number;
   billingMode: string;
+  gsiCount: number;
+  streamEnabled: boolean;
   keySchema: Array<{ attributeName: string; keyType: string }>;
   attributeDefinitions: Array<{ attributeName: string; attributeType: string }>;
 }
@@ -35,10 +40,13 @@ export async function listDynamoTables(
         const t = desc.Table;
         return {
           tableName: t?.TableName ?? name,
+          tableArn: t?.TableArn,
           status: t?.TableStatus ?? 'ACTIVE',
           itemCount: t?.ItemCount ?? 0,
           tableSizeBytes: t?.TableSizeBytes ?? 0,
           billingMode: t?.BillingModeSummary?.BillingMode ?? 'PROVISIONED',
+          gsiCount: t?.GlobalSecondaryIndexes?.length ?? 0,
+          streamEnabled: Boolean(t?.StreamSpecification?.StreamEnabled),
           keySchema: (t?.KeySchema ?? []).map((k) => ({
             attributeName: k.AttributeName ?? '',
             keyType: k.KeyType ?? '',
@@ -55,6 +63,8 @@ export async function listDynamoTables(
           itemCount: 0,
           tableSizeBytes: 0,
           billingMode: 'UNKNOWN',
+          gsiCount: 0,
+          streamEnabled: false,
           keySchema: [],
           attributeDefinitions: [],
         };
@@ -77,6 +87,40 @@ export async function scanDynamoTable(
       Limit: limit,
     }),
   );
+  return (res.Items ?? []).map((item) => unmarshall(item));
+}
+
+export async function queryDynamoTable(
+  credentials: AwsCredentialsInput,
+  tableName: string,
+  params: {
+    partitionKeyName: string;
+    partitionKeyValue: string | number;
+    sortKeyName?: string;
+    sortKeyValue?: string | number;
+  },
+): Promise<Record<string, unknown>[]> {
+  const client = new DynamoDBClient(buildAwsClientConfig(credentials));
+  const exprNames: Record<string, string> = { '#pk': params.partitionKeyName };
+  const exprValuesRaw: Record<string, unknown> = { ':pk': params.partitionKeyValue };
+  let keyCondition = '#pk = :pk';
+
+  if (params.sortKeyName && params.sortKeyValue !== undefined && params.sortKeyValue !== '') {
+    exprNames['#sk'] = params.sortKeyName;
+    exprValuesRaw[':sk'] = params.sortKeyValue;
+    keyCondition += ' AND #sk = :sk';
+  }
+
+  const res = await client.send(
+    new QueryCommand({
+      TableName: tableName,
+      KeyConditionExpression: keyCondition,
+      ExpressionAttributeNames: exprNames,
+      ExpressionAttributeValues: marshall(exprValuesRaw),
+      Limit: 50,
+    }),
+  );
+
   return (res.Items ?? []).map((item) => unmarshall(item));
 }
 
@@ -147,4 +191,12 @@ export async function createDynamoLabTable(
     tableName: res.TableDescription?.TableName ?? params.tableName,
     status: res.TableDescription?.TableStatus ?? 'CREATING',
   };
+}
+
+export async function deleteDynamoTable(
+  credentials: AwsCredentialsInput,
+  tableName: string,
+): Promise<void> {
+  const client = new DynamoDBClient(buildAwsClientConfig(credentials));
+  await client.send(new DeleteTableCommand({ TableName: tableName }));
 }

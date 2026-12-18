@@ -2,11 +2,16 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import {
   CreateBucketCommand,
+  DeleteBucketCommand,
   DeleteObjectCommand,
+  GetBucketEncryptionCommand,
+  GetBucketVersioningCommand,
   GetObjectCommand,
+  GetPublicAccessBlockCommand,
   HeadBucketCommand,
   ListBucketsCommand,
   ListObjectsV2Command,
+  PutBucketVersioningCommand,
   PutObjectCommand,
   S3Client,
   type BucketLocationConstraint,
@@ -63,6 +68,14 @@ export interface StoredImageItem {
   eTag?: string;
   url: string;
   s3Uri: string;
+  isImage?: boolean;
+}
+
+export interface S3BucketSettings {
+  bucket: string;
+  versioning: 'Enabled' | 'Suspended' | 'Disabled' | 'Unknown';
+  blockPublicAccess: boolean | null;
+  encryptionAlgorithm?: string;
 }
 
 export function createS3Client(credentials: AwsCredentialsInput): S3Client {
@@ -299,10 +312,70 @@ function sanitizeFileName(originalName: string): string {
   return base.replace(/-+/g, '-').replace(/^-|-$/g, '') || 'image';
 }
 
+export async function deleteS3Bucket(
+  credentials: AwsCredentialsInput,
+  bucketName: string,
+): Promise<void> {
+  const client = createS3Client(credentials);
+  await client.send(new DeleteBucketCommand({ Bucket: bucketName }));
+}
+
+export async function getS3BucketSettings(
+  credentials: AwsCredentialsInput,
+  bucket: string,
+): Promise<S3BucketSettings> {
+  const client = createS3Client(credentials);
+
+  const [verRes, pabRes, encRes] = await Promise.all([
+    client.send(new GetBucketVersioningCommand({ Bucket: bucket })).catch(() => null),
+    client.send(new GetPublicAccessBlockCommand({ Bucket: bucket })).catch(() => null),
+    client.send(new GetBucketEncryptionCommand({ Bucket: bucket })).catch(() => null),
+  ]);
+
+  const pab = pabRes?.PublicAccessBlockConfiguration;
+  const blockPublicAccess = pab
+    ? Boolean(
+        pab.BlockPublicAcls &&
+          pab.IgnorePublicAcls &&
+          pab.BlockPublicPolicy &&
+          pab.RestrictPublicBuckets,
+      )
+    : null;
+
+  const encRule = encRes?.ServerSideEncryptionConfiguration?.Rules?.[0];
+  const encryptionAlgorithm =
+    encRule?.ApplyServerSideEncryptionByDefault?.SSEAlgorithm;
+
+  return {
+    bucket,
+    versioning:
+      (verRes?.Status as S3BucketSettings['versioning']) || 'Disabled',
+    blockPublicAccess,
+    encryptionAlgorithm,
+  };
+}
+
+export async function setS3BucketVersioning(
+  credentials: AwsCredentialsInput,
+  bucket: string,
+  enabled: boolean,
+): Promise<{ versioning: 'Enabled' | 'Suspended' }> {
+  const client = createS3Client(credentials);
+  const status = enabled ? 'Enabled' : 'Suspended';
+  await client.send(
+    new PutBucketVersioningCommand({
+      Bucket: bucket,
+      VersioningConfiguration: { Status: status },
+    }),
+  );
+  return { versioning: status };
+}
+
 export async function listStoredImages(
   credentials: AwsCredentialsInput,
   bucket: string,
   rawPrefix?: string,
+  imagesOnly = true,
 ): Promise<StoredImageItem[]> {
   const client = createS3Client(credentials);
   const prefix = normalizePrefix(rawPrefix);
@@ -316,7 +389,10 @@ export async function listStoredImages(
   );
 
   const contents = (response.Contents ?? [])
-    .filter((obj) => obj.Key && isImageKey(obj.Key))
+    .filter((obj) => {
+      if (!obj.Key || obj.Key.endsWith('/')) return false;
+      return imagesOnly ? isImageKey(obj.Key) : true;
+    })
     .sort((a, b) => {
       const timeA = a.LastModified ? a.LastModified.getTime() : 0;
       const timeB = b.LastModified ? b.LastModified.getTime() : 0;
@@ -345,6 +421,7 @@ export async function listStoredImages(
         eTag: obj.ETag?.replace(/"/g, ''),
         url,
         s3Uri: `s3://${bucket}/${key}`,
+        isImage: isImageKey(key),
       };
     }),
   );

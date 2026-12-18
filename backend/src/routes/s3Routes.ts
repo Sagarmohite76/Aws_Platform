@@ -4,8 +4,11 @@ import {
   ALLOWED_IMAGE_MIME_TYPES,
   createS3Bucket,
   deleteImageFromS3,
+  deleteS3Bucket,
+  getS3BucketSettings,
   listS3Buckets,
   listStoredImages,
+  setS3BucketVersioning,
   testS3BucketAccess,
   uploadImageToS3,
   type StoredImageItem,
@@ -61,6 +64,84 @@ export async function s3Routes(app: FastifyInstance): Promise<void> {
     }
   });
 
+  app.delete<{ Params: { bucket: string } }>(
+    '/api/s3/buckets/:bucket',
+    async (request, reply) => {
+      const session = requireAwsSession(request, reply);
+      if (!session) return;
+
+      const parsedBucket = bucketNameSchema.safeParse(request.params.bucket);
+      if (!parsedBucket.success) {
+        return reply.code(400).send({
+          error: 'ValidationError',
+          message: parsedBucket.error.issues[0]?.message ?? 'Invalid bucket name',
+        });
+      }
+
+      try {
+        await deleteS3Bucket(session.credentials, parsedBucket.data);
+        return reply.code(200).send({ deleted: true, bucket: parsedBucket.data });
+      } catch (err) {
+        return sendAwsError(reply, err, `s3:DeleteBucket (${parsedBucket.data})`);
+      }
+    },
+  );
+
+  app.get<{ Params: { bucket: string } }>(
+    '/api/s3/buckets/:bucket/settings',
+    async (request, reply) => {
+      const session = requireAwsSession(request, reply);
+      if (!session) return;
+
+      const parsedBucket = bucketNameSchema.safeParse(request.params.bucket);
+      if (!parsedBucket.success) {
+        return reply.code(400).send({
+          error: 'ValidationError',
+          message: 'Valid bucket name is required.',
+        });
+      }
+
+      try {
+        const settings = await getS3BucketSettings(
+          session.credentials,
+          parsedBucket.data,
+        );
+        return reply.code(200).send({ settings });
+      } catch (err) {
+        return sendAwsError(reply, err, `s3:GetBucketSettings (${parsedBucket.data})`);
+      }
+    },
+  );
+
+  app.patch<{ Params: { bucket: string } }>(
+    '/api/s3/buckets/:bucket/versioning',
+    async (request, reply) => {
+      const session = requireAwsSession(request, reply);
+      if (!session) return;
+
+      const parsedBucket = bucketNameSchema.safeParse(request.params.bucket);
+      const schema = z.object({ enabled: z.boolean() });
+      const parsedBody = schema.safeParse(request.body);
+      if (!parsedBucket.success || !parsedBody.success) {
+        return reply.code(400).send({
+          error: 'ValidationError',
+          message: 'Valid bucket name and boolean "enabled" flag are required.',
+        });
+      }
+
+      try {
+        const result = await setS3BucketVersioning(
+          session.credentials,
+          parsedBucket.data,
+          parsedBody.data.enabled,
+        );
+        return reply.code(200).send(result);
+      } catch (err) {
+        return sendAwsError(reply, err, `s3:PutBucketVersioning (${parsedBucket.data})`);
+      }
+    },
+  );
+
   app.post('/api/s3/test-bucket', async (request, reply) => {
     const session = requireAwsSession(request, reply);
     if (!session) return;
@@ -81,7 +162,7 @@ export async function s3Routes(app: FastifyInstance): Promise<void> {
     return reply.code(200).send(result);
   });
 
-  app.get<{ Querystring: { bucket?: string; prefix?: string } }>(
+  app.get<{ Querystring: { bucket?: string; prefix?: string; mode?: string } }>(
     '/api/s3/images',
     async (request, reply) => {
       const session = requireAwsSession(request, reply);
@@ -95,11 +176,14 @@ export async function s3Routes(app: FastifyInstance): Promise<void> {
         });
       }
 
+      const imagesOnly = request.query?.mode !== 'all';
+
       try {
         const images = await listStoredImages(
           session.credentials,
           parsedBucket.data,
           request.query?.prefix,
+          imagesOnly,
         );
         return reply.code(200).send({ images });
       } catch (err) {
@@ -108,7 +192,7 @@ export async function s3Routes(app: FastifyInstance): Promise<void> {
     },
   );
 
-  app.post<{ Querystring: { bucket?: string; prefix?: string } }>(
+  app.post<{ Querystring: { bucket?: string; prefix?: string; mode?: string } }>(
     '/api/s3/images',
     async (request, reply) => {
       const session = requireAwsSession(request, reply);
@@ -129,6 +213,7 @@ export async function s3Routes(app: FastifyInstance): Promise<void> {
         });
       }
 
+      const allowAllFiles = request.query?.mode === 'all';
       const uploaded: StoredImageItem[] = [];
       const errors: Array<{ filename: string; reason: string }> = [];
 
@@ -137,14 +222,14 @@ export async function s3Routes(app: FastifyInstance): Promise<void> {
         for await (const part of parts) {
           if (part.type !== 'file') continue;
 
-          const filename = part.filename || 'unnamed-image';
-          const mimeType = part.mimetype;
+          const filename = part.filename || 'unnamed-file';
+          const mimeType = part.mimetype || 'application/octet-stream';
 
-          if (!ALLOWED_IMAGE_MIME_TYPES.has(mimeType)) {
+          if (!allowAllFiles && !ALLOWED_IMAGE_MIME_TYPES.has(mimeType)) {
             await part.toBuffer();
             errors.push({
               filename,
-              reason: `Unsupported type "${mimeType}". Allowed: JPEG, PNG, GIF, WebP, AVIF, SVG.`,
+              reason: `Unsupported type "${mimeType}". Allowed: JPEG, PNG, GIF, WebP, AVIF, SVG (or switch to All Objects mode).`,
             });
             continue;
           }
@@ -176,7 +261,7 @@ export async function s3Routes(app: FastifyInstance): Promise<void> {
         if (uploaded.length === 0 && errors.length === 0) {
           return reply.code(400).send({
             error: 'NoFiles',
-            message: 'No image files were included in the upload request.',
+            message: 'No files were included in the upload request.',
           });
         }
 

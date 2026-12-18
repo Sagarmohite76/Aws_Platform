@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent,
+  type FormEvent,
+} from 'react';
 import {
   AlertTriangle,
   Check,
@@ -6,9 +14,11 @@ import {
   Copy,
   Database,
   ExternalLink,
+  FileText,
   FolderPlus,
   Image as ImageIcon,
   Loader2,
+  Lock,
   MinusCircle,
   RefreshCw,
   Search,
@@ -18,16 +28,21 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
+import { CustomSelect } from '../CustomSelect';
 import {
   createS3Bucket,
+  deleteS3Bucket,
   deleteS3Image,
+  getS3BucketSettings,
   listS3Buckets,
   listS3Images,
+  setS3BucketVersioning,
   testS3BucketAccess,
   uploadS3Images,
 } from '../../api/client';
 import type {
   AwsSessionInfo,
+  S3BucketSettings,
   S3BucketSummary,
   S3BucketTestResult,
   StoredImageItem,
@@ -56,7 +71,12 @@ export function S3StudioView({ session, onSessionExpired }: S3StudioViewProps) {
   const [testingBucket, setTestingBucket] = useState(false);
   const [bucketTest, setBucketTest] = useState<S3BucketTestResult | null>(null);
   const [verifiedBucket, setVerifiedBucket] = useState<string | null>(null);
+  const [bucketSettings, setBucketSettings] = useState<S3BucketSettings | null>(null);
+  const [togglingVersioning, setTogglingVersioning] = useState(false);
+  const [confirmDeleteBucket, setConfirmDeleteBucket] = useState(false);
+  const [deletingBucket, setDeletingBucket] = useState(false);
 
+  const [browseMode, setBrowseMode] = useState<'images' | 'all'>('images');
   const [images, setImages] = useState<StoredImageItem[]>([]);
   const [loadingImages, setLoadingImages] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -101,22 +121,40 @@ export function S3StudioView({ session, onSessionExpired }: S3StudioViewProps) {
     loadBuckets();
   }, [loadBuckets]);
 
-  const loadImages = useCallback(
+  const loadBucketSettings = useCallback(
     async (bucketToLoad: string) => {
+      try {
+        const s = await getS3BucketSettings(session.sessionId, bucketToLoad);
+        setBucketSettings(s);
+      } catch {
+        setBucketSettings(null);
+      }
+    },
+    [session.sessionId],
+  );
+
+  const loadImages = useCallback(
+    async (bucketToLoad: string, modeOverride?: 'images' | 'all') => {
+      const activeMode = modeOverride ?? browseMode;
       setLoadingImages(true);
       setError(null);
       try {
-        const items = await listS3Images(session.sessionId, bucketToLoad, prefix);
+        const items = await listS3Images(
+          session.sessionId,
+          bucketToLoad,
+          prefix,
+          activeMode,
+        );
         setImages(items);
       } catch (err) {
         if (!handleAuthErr(err)) {
-          setError(err instanceof Error ? err.message : 'Failed to list S3 images.');
+          setError(err instanceof Error ? err.message : 'Failed to list S3 objects.');
         }
       } finally {
         setLoadingImages(false);
       }
     },
-    [session.sessionId, prefix, handleAuthErr],
+    [session.sessionId, prefix, browseMode, handleAuthErr],
   );
 
   async function handleTestBucket(e: FormEvent) {
@@ -128,15 +166,17 @@ export function S3StudioView({ session, onSessionExpired }: S3StudioViewProps) {
     setError(null);
     setSuccessMsg(null);
     setBucketTest(null);
+    setConfirmDeleteBucket(false);
 
     try {
       const result = await testS3BucketAccess(session.sessionId, bucket, prefix);
       setBucketTest(result);
       if (result.success) {
         setVerifiedBucket(bucket);
-        await loadImages(bucket);
+        await Promise.all([loadImages(bucket), loadBucketSettings(bucket)]);
       } else {
         setVerifiedBucket(null);
+        setBucketSettings(null);
       }
     } catch (err) {
       if (!handleAuthErr(err)) {
@@ -162,6 +202,7 @@ export function S3StudioView({ session, onSessionExpired }: S3StudioViewProps) {
       setSelectedBucket(name);
       setVerifiedBucket(null);
       setBucketTest(null);
+      setBucketSettings(null);
       await loadBuckets();
     } catch (err) {
       if (!handleAuthErr(err)) {
@@ -169,6 +210,56 @@ export function S3StudioView({ session, onSessionExpired }: S3StudioViewProps) {
       }
     } finally {
       setCreatingBucket(false);
+    }
+  }
+
+  async function handleDeleteBucket() {
+    const bucket = selectedBucket.trim();
+    if (!bucket) return;
+    setDeletingBucket(true);
+    setError(null);
+    setSuccessMsg(null);
+    try {
+      await deleteS3Bucket(session.sessionId, bucket);
+      setSuccessMsg(`Deleted empty S3 bucket "${bucket}".`);
+      setConfirmDeleteBucket(false);
+      setVerifiedBucket(null);
+      setBucketTest(null);
+      setBucketSettings(null);
+      setSelectedBucket('');
+      await loadBuckets();
+    } catch (err) {
+      if (!handleAuthErr(err)) {
+        setError(err instanceof Error ? err.message : 'Failed to delete bucket.');
+      }
+    } finally {
+      setDeletingBucket(false);
+    }
+  }
+
+  async function handleToggleVersioning() {
+    if (!bucketSettings) return;
+    const enable = bucketSettings.versioning !== 'Enabled';
+    setTogglingVersioning(true);
+    setError(null);
+    try {
+      const res = await setS3BucketVersioning(
+        session.sessionId,
+        bucketSettings.bucket,
+        enable,
+      );
+      setBucketSettings((prev) =>
+        prev ? { ...prev, versioning: res.versioning } : null,
+      );
+      setSuccessMsg(
+        `Bucket versioning on "${bucketSettings.bucket}" is now ${res.versioning}.`,
+      );
+    } catch (err) {
+      if (!handleAuthErr(err)) {
+        setError(err instanceof Error ? err.message : 'Failed to toggle versioning.');
+      }
+    } finally {
+      setTogglingVersioning(false);
     }
   }
 
@@ -184,11 +275,12 @@ export function S3StudioView({ session, onSessionExpired }: S3StudioViewProps) {
         verifiedBucket,
         prefix,
         Array.from(fileList),
+        browseMode,
       );
       if (res.uploaded.length > 0) {
         setImages((prev) => [...res.uploaded, ...prev]);
         setSuccessMsg(
-          `Uploaded ${res.uploaded.length} image${res.uploaded.length > 1 ? 's' : ''} to s3://${verifiedBucket}/${prefix}`,
+          `Uploaded ${res.uploaded.length} file${res.uploaded.length > 1 ? 's' : ''} to s3://${verifiedBucket}/${prefix}`,
         );
       }
       if (res.errors.length > 0) {
@@ -247,14 +339,13 @@ export function S3StudioView({ session, onSessionExpired }: S3StudioViewProps) {
 
   return (
     <div className="view-stack">
-      {/* Bucket Selection & Verification */}
       <div className="two-col-equal">
         <section className="card">
           <div className="section-head">
             <div>
               <h3>Target S3 Bucket & Permission Test</h3>
               <p className="muted">
-                Select or enter an S3 bucket and test Read/Write/Delete permissions before storing website images.
+                Select or create an S3 bucket, verify permissions, configure versioning, and manage objects.
               </p>
             </div>
             <button
@@ -272,22 +363,28 @@ export function S3StudioView({ session, onSessionExpired }: S3StudioViewProps) {
             {buckets.length > 0 && (
               <div className="field">
                 <label htmlFor="bucketSelect">Discovered Buckets in Account</label>
-                <select
+                <CustomSelect
                   id="bucketSelect"
+                  icon={<Database size={14} />}
                   value={buckets.some((b) => b.name === selectedBucket) ? selectedBucket : ''}
-                  onChange={(e) => {
-                    setSelectedBucket(e.target.value);
+                  searchable={buckets.length > 5}
+                  searchPlaceholder="Search buckets..."
+                  onChange={(val) => {
+                    setSelectedBucket(val);
                     setVerifiedBucket(null);
                     setBucketTest(null);
+                    setBucketSettings(null);
+                    setConfirmDeleteBucket(false);
                   }}
-                >
-                  <option value="">-- Choose a bucket or type below --</option>
-                  {buckets.map((b) => (
-                    <option key={b.name} value={b.name}>
-                      {b.name}
-                    </option>
-                  ))}
-                </select>
+                  options={[
+                    { value: '', label: 'Choose a bucket or type below' },
+                    ...buckets.map((b) => ({
+                      value: b.name,
+                      label: b.name,
+                      badge: 'S3',
+                    })),
+                  ]}
+                />
               </div>
             )}
 
@@ -305,6 +402,7 @@ export function S3StudioView({ session, onSessionExpired }: S3StudioViewProps) {
                     setSelectedBucket(e.target.value);
                     setVerifiedBucket(null);
                     setBucketTest(null);
+                    setBucketSettings(null);
                   }}
                   required
                 />
@@ -326,23 +424,56 @@ export function S3StudioView({ session, onSessionExpired }: S3StudioViewProps) {
               </div>
             </div>
 
-            <button
-              type="submit"
-              className="btn btn-primary"
-              disabled={testingBucket || !selectedBucket.trim()}
-            >
-              {testingBucket ? (
-                <>
-                  <Loader2 size={16} className="spin" />
-                  Testing Bucket Permissions...
-                </>
-              ) : (
-                <>
-                  <ShieldCheck size={16} />
-                  Test Bucket & Enable Image Storage
-                </>
+            <div className="toolbar-right">
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={testingBucket || !selectedBucket.trim()}
+              >
+                {testingBucket ? (
+                  <>
+                    <Loader2 size={16} className="spin" />
+                    Testing Bucket...
+                  </>
+                ) : (
+                  <>
+                    <ShieldCheck size={16} />
+                    Test Bucket & Open Storage
+                  </>
+                )}
+              </button>
+
+              {selectedBucket.trim() && (
+                confirmDeleteBucket ? (
+                  <div className="confirm-delete">
+                    <button
+                      type="button"
+                      className="btn btn-danger-outline btn-sm"
+                      disabled={deletingBucket}
+                      onClick={handleDeleteBucket}
+                    >
+                      {deletingBucket ? 'Deleting...' : 'Confirm Empty Delete'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => setConfirmDeleteBucket(false)}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn btn-danger-outline btn-sm"
+                    onClick={() => setConfirmDeleteBucket(true)}
+                    title="Delete empty S3 bucket"
+                  >
+                    <Trash2 size={14} /> Delete Bucket
+                  </button>
+                )
               )}
-            </button>
+            </div>
           </form>
 
           <form onSubmit={handleCreateBucket} className="inline-create-form">
@@ -366,8 +497,8 @@ export function S3StudioView({ session, onSessionExpired }: S3StudioViewProps) {
         <section className="card">
           <div className="section-head">
             <div>
-              <h3>S3 Permission Checks</h3>
-              <p className="muted">Live test results for HeadBucket, ListBucket, PutObject, DeleteObject.</p>
+              <h3>S3 Permission Checks & Security</h3>
+              <p className="muted">HeadBucket, ListBucket, PutObject, DeleteObject & bucket posture.</p>
             </div>
           </div>
 
@@ -375,7 +506,7 @@ export function S3StudioView({ session, onSessionExpired }: S3StudioViewProps) {
             <div className="empty-box-sm">
               <Database size={26} />
               <p>
-                Click <strong>Test Bucket & Enable Image Storage</strong> to verify write and read access on the selected bucket.
+                Click <strong>Test Bucket & Open Storage</strong> to verify read/write/delete access and inspect bucket security settings.
               </p>
             </div>
           ) : (
@@ -388,6 +519,45 @@ export function S3StudioView({ session, onSessionExpired }: S3StudioViewProps) {
                 {bucketTest.success ? <CheckCircle2 size={18} /> : <XCircle size={18} />}
                 <span>{bucketTest.summary}</span>
               </div>
+
+              {bucketSettings && (
+                <div className="spec-grid">
+                  <div className="spec-box">
+                    <span className="muted-xs">Versioning</span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <strong>{bucketSettings.versioning}</strong>
+                      <button
+                        type="button"
+                        className="btn-chip"
+                        onClick={handleToggleVersioning}
+                        disabled={togglingVersioning}
+                      >
+                        {togglingVersioning
+                          ? '...'
+                          : bucketSettings.versioning === 'Enabled'
+                            ? 'Suspend'
+                            : 'Enable'}
+                      </button>
+                    </div>
+                  </div>
+                  <div className="spec-box">
+                    <span className="muted-xs">
+                      <Lock size={11} /> Public Access Block
+                    </span>
+                    <strong>
+                      {bucketSettings.blockPublicAccess === true
+                        ? 'All Blocked (Safe)'
+                        : bucketSettings.blockPublicAccess === false
+                          ? 'Partially Open'
+                          : 'Unknown'}
+                    </strong>
+                  </div>
+                  <div className="spec-box">
+                    <span className="muted-xs">Default Encryption</span>
+                    <strong>{bucketSettings.encryptionAlgorithm || 'SSE-S3 (AES256)'}</strong>
+                  </div>
+                </div>
+              )}
 
               <ul className="probe-list">
                 {bucketTest.checks.map((c) => (
@@ -442,7 +612,6 @@ export function S3StudioView({ session, onSessionExpired }: S3StudioViewProps) {
         </div>
       )}
 
-      {/* Website Image Storage Workspace */}
       {verifiedBucket && (
         <>
           <section
@@ -458,7 +627,11 @@ export function S3StudioView({ session, onSessionExpired }: S3StudioViewProps) {
               ref={fileInputRef}
               type="file"
               multiple
-              accept="image/jpeg,image/png,image/gif,image/webp,image/avif,image/svg+xml"
+              accept={
+                browseMode === 'images'
+                  ? 'image/jpeg,image/png,image/gif,image/webp,image/avif,image/svg+xml'
+                  : undefined
+              }
               className="hidden-input"
               onChange={(e) => handleUploadFiles(e.target.files)}
             />
@@ -472,11 +645,15 @@ export function S3StudioView({ session, onSessionExpired }: S3StudioViewProps) {
               </div>
               <h3>
                 {uploading
-                  ? 'Uploading images to S3...'
-                  : `Upload Website Images to "${verifiedBucket}"`}
+                  ? 'Uploading objects to S3...'
+                  : browseMode === 'images'
+                    ? `Upload Website Images to "${verifiedBucket}"`
+                    : `Upload Any File / Object to "${verifiedBucket}"`}
               </h3>
               <p className="muted">
-                Drag & drop images here or browse (JPEG, PNG, WebP, GIF, AVIF, SVG • max 10 MB)
+                {browseMode === 'images'
+                  ? 'Drag & drop images here or browse (JPEG, PNG, WebP, GIF, AVIF, SVG • max 10 MB)'
+                  : 'Drag & drop JSON, PDF, CSV, HTML, ZIP, images, or backups (max 10 MB per file)'}
               </p>
               <button
                 type="button"
@@ -484,7 +661,7 @@ export function S3StudioView({ session, onSessionExpired }: S3StudioViewProps) {
                 disabled={uploading}
                 onClick={() => fileInputRef.current?.click()}
               >
-                Choose Image Files
+                {browseMode === 'images' ? 'Choose Image Files' : 'Choose Any Files'}
               </button>
             </div>
           </section>
@@ -492,14 +669,40 @@ export function S3StudioView({ session, onSessionExpired }: S3StudioViewProps) {
           <section className="card">
             <div className="gallery-toolbar">
               <div>
-                <h3>Stored Images in {verifiedBucket}</h3>
+                <h3>
+                  {browseMode === 'images' ? 'Stored Images' : 'All Objects'} in{' '}
+                  {verifiedBucket}
+                </h3>
                 <span className="muted">
-                  {images.length} image{images.length === 1 ? '' : 's'} • Prefix:{' '}
+                  {images.length} object{images.length === 1 ? '' : 's'} • Prefix:{' '}
                   <code>{prefix || '/'}</code>
                 </span>
               </div>
 
               <div className="toolbar-right">
+                <div className="pill-toggle">
+                  <button
+                    type="button"
+                    className={`pill-toggle-btn ${browseMode === 'images' ? 'active' : ''}`}
+                    onClick={() => {
+                      setBrowseMode('images');
+                      loadImages(verifiedBucket, 'images');
+                    }}
+                  >
+                    Images Only
+                  </button>
+                  <button
+                    type="button"
+                    className={`pill-toggle-btn ${browseMode === 'all' ? 'active' : ''}`}
+                    onClick={() => {
+                      setBrowseMode('all');
+                      loadImages(verifiedBucket, 'all');
+                    }}
+                  >
+                    All Objects
+                  </button>
+                </div>
+
                 <div className="search-box">
                   <Search size={15} />
                   <input
@@ -524,87 +727,97 @@ export function S3StudioView({ session, onSessionExpired }: S3StudioViewProps) {
             {loadingImages ? (
               <div className="gallery-empty">
                 <Loader2 size={26} className="spin" />
-                <p>Loading images...</p>
+                <p>Loading objects...</p>
               </div>
             ) : filteredImages.length === 0 ? (
               <div className="gallery-empty">
                 <ImageIcon size={34} />
-                <p>No images found in this prefix yet. Upload an image above!</p>
+                <p>No objects found in this prefix yet. Upload above!</p>
               </div>
             ) : (
               <div className="image-grid">
-                {filteredImages.map((img) => (
-                  <article key={img.key} className="image-card">
-                    <button
-                      type="button"
-                      className="image-thumb-btn"
-                      onClick={() => setPreviewImage(img)}
-                    >
-                      <img src={img.url} alt={img.fileName} loading="lazy" />
-                    </button>
-                    <div className="image-info">
-                      <div className="image-name" title={img.key}>
-                        {img.fileName}
-                      </div>
-                      <div className="image-meta">
-                        <span>{formatBytes(img.size)}</span>
-                      </div>
-                      <div className="image-actions">
-                        <button
-                          type="button"
-                          className="btn-chip"
-                          onClick={() => copyText(img.url, `url:${img.key}`)}
-                        >
-                          {copiedId === `url:${img.key}` ? (
-                            <>
-                              <Check size={13} /> Copied URL
-                            </>
-                          ) : (
-                            <>
-                              <Copy size={13} /> Copy URL
-                            </>
-                          )}
-                        </button>
-                        <button
-                          type="button"
-                          className="btn-chip"
-                          onClick={() => copyText(img.s3Uri, `uri:${img.key}`)}
-                        >
-                          {copiedId === `uri:${img.key}` ? 'Copied URI' : 'S3 URI'}
-                        </button>
-
-                        {confirmDeleteKey === img.key ? (
-                          <div className="confirm-delete">
-                            <button
-                              type="button"
-                              className="btn-chip danger"
-                              disabled={deletingKey === img.key}
-                              onClick={() => handleDelete(img.key)}
-                            >
-                              {deletingKey === img.key ? '...' : 'Confirm'}
-                            </button>
-                            <button
-                              type="button"
-                              className="btn-chip"
-                              onClick={() => setConfirmDeleteKey(null)}
-                            >
-                              Cancel
-                            </button>
-                          </div>
+                {filteredImages.map((img) => {
+                  const showAsImage = img.isImage !== false;
+                  return (
+                    <article key={img.key} className="image-card">
+                      <button
+                        type="button"
+                        className="image-thumb-btn"
+                        onClick={() => setPreviewImage(img)}
+                      >
+                        {showAsImage ? (
+                          <img src={img.url} alt={img.fileName} loading="lazy" />
                         ) : (
+                          <div className="file-thumb-fallback">
+                            <FileText size={32} />
+                            <span>{img.fileName.split('.').pop()?.toUpperCase() || 'FILE'}</span>
+                          </div>
+                        )}
+                      </button>
+                      <div className="image-info">
+                        <div className="image-name" title={img.key}>
+                          {img.fileName}
+                        </div>
+                        <div className="image-meta">
+                          <span>{formatBytes(img.size)}</span>
+                        </div>
+                        <div className="image-actions">
                           <button
                             type="button"
-                            className="btn-chip danger-ghost"
-                            onClick={() => setConfirmDeleteKey(img.key)}
-                            title="Delete image"
+                            className="btn-chip"
+                            onClick={() => copyText(img.url, `url:${img.key}`)}
                           >
-                            <Trash2 size={13} />
+                            {copiedId === `url:${img.key}` ? (
+                              <>
+                                <Check size={13} /> Copied URL
+                              </>
+                            ) : (
+                              <>
+                                <Copy size={13} /> Copy URL
+                              </>
+                            )}
                           </button>
-                        )}
+                          <button
+                            type="button"
+                            className="btn-chip"
+                            onClick={() => copyText(img.s3Uri, `uri:${img.key}`)}
+                          >
+                            {copiedId === `uri:${img.key}` ? 'Copied URI' : 'S3 URI'}
+                          </button>
+
+                          {confirmDeleteKey === img.key ? (
+                            <div className="confirm-delete">
+                              <button
+                                type="button"
+                                className="btn-chip danger"
+                                disabled={deletingKey === img.key}
+                                onClick={() => handleDelete(img.key)}
+                              >
+                                {deletingKey === img.key ? '...' : 'Confirm'}
+                              </button>
+                              <button
+                                type="button"
+                                className="btn-chip"
+                                onClick={() => setConfirmDeleteKey(null)}
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              className="btn-chip danger-ghost"
+                              onClick={() => setConfirmDeleteKey(img.key)}
+                              title="Delete object"
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  </article>
-                ))}
+                    </article>
+                  );
+                })}
               </div>
             )}
           </section>
@@ -630,7 +843,14 @@ export function S3StudioView({ session, onSessionExpired }: S3StudioViewProps) {
               </button>
             </div>
             <div className="modal-image-wrap">
-              <img src={previewImage.url} alt={previewImage.fileName} />
+              {previewImage.isImage !== false ? (
+                <img src={previewImage.url} alt={previewImage.fileName} />
+              ) : (
+                <div className="file-thumb-fallback" style={{ padding: 48 }}>
+                  <FileText size={48} />
+                  <span>{previewImage.fileName}</span>
+                </div>
+              )}
             </div>
             <div className="modal-footer">
               <button
@@ -649,7 +869,7 @@ export function S3StudioView({ session, onSessionExpired }: S3StudioViewProps) {
                 target="_blank"
                 rel="noreferrer"
               >
-                <ExternalLink size={15} /> Open Image
+                <ExternalLink size={15} /> Open Object
               </a>
             </div>
           </div>

@@ -7,12 +7,12 @@ import {
 } from './api/client';
 import { CredentialsConnect } from './components/CredentialsConnect';
 import { DashboardShell } from './components/DashboardShell';
-import { ServiceGuideBanner } from './components/ServiceGuideBanner';
 import { BillingCreditsView } from './components/views/BillingCreditsView';
 import { DynamoDbView } from './components/views/DynamoDbView';
 import { Ec2View } from './components/views/Ec2View';
 import { EcrView } from './components/views/EcrView';
 import { EksView } from './components/views/EksView';
+import { JenkinsPipelinesView } from './components/views/JenkinsPipelinesView';
 import { LambdaView } from './components/views/LambdaView';
 import { LogsIamView } from './components/views/LogsIamView';
 import { MessagingView } from './components/views/MessagingView';
@@ -27,7 +27,6 @@ export function App() {
   const [session, setSession] = useState<AwsSessionInfo | null>(null);
   const [isRestoring, setIsRestoring] = useState(true);
   const [activeService, setActiveService] = useState<ServiceId>('overview');
-  const [showGuide, setShowGuide] = useState(true);
 
   useEffect(() => {
     const savedId = sessionStorage.getItem(SESSION_STORAGE_KEY);
@@ -40,6 +39,9 @@ export function App() {
       .then((restored) => {
         if (restored) {
           setSession(restored);
+          if (restored.iamValid === false && restored.vaultId) {
+            setActiveService('jenkins');
+          }
         } else {
           sessionStorage.removeItem(SESSION_STORAGE_KEY);
         }
@@ -60,7 +62,9 @@ export function App() {
   function handleConnected(newSession: AwsSessionInfo) {
     sessionStorage.setItem(SESSION_STORAGE_KEY, newSession.sessionId);
     setSession(newSession);
-    setActiveService('overview');
+    setActiveService(
+      newSession.iamValid === false && newSession.vaultId ? 'jenkins' : 'overview',
+    );
   }
 
   async function handleDisconnect() {
@@ -103,15 +107,7 @@ export function App() {
       onSelectService={setActiveService}
       onChangeRegion={handleChangeRegion}
       onDisconnect={handleDisconnect}
-      showGuide={showGuide}
-      onToggleGuide={() => setShowGuide((v) => !v)}
     >
-      {showGuide && activeService !== 'overview' && (
-        <div className="guide-wrap">
-          <ServiceGuideBanner serviceId={activeService} />
-        </div>
-      )}
-
       {activeService === 'overview' && (
         <OverviewView
           session={session}
@@ -123,6 +119,12 @@ export function App() {
         <BillingCreditsView
           session={session}
           onNavigate={setActiveService}
+          onSessionExpired={handleSessionExpired}
+        />
+      )}
+      {activeService === 'jenkins' && session.vaultId && (
+        <JenkinsPipelinesView
+          session={session}
           onSessionExpired={handleSessionExpired}
         />
       )}

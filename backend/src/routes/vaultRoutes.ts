@@ -76,7 +76,11 @@ export async function vaultRoutes(app: FastifyInstance): Promise<void> {
         password: parsed.data.password,
       });
 
-      const session = createActiveSession(verified.credentials, verified.identity);
+      const session = createActiveSession(
+        verified.credentials,
+        verified.identity,
+        vault.vaultId,
+      );
       return reply.code(201).send({ session, vault });
     } catch (err) {
       request.log.error(err, 'Failed to save encrypted vault');
@@ -105,7 +109,12 @@ export async function vaultRoutes(app: FastifyInstance): Promise<void> {
 
     try {
       const unlocked = await unlockVaultAndVerify(parsed.data);
-      const session = createActiveSession(unlocked.credentials, unlocked.identity);
+      const session = createActiveSession(
+        unlocked.credentials,
+        unlocked.identity,
+        unlocked.vault.vaultId,
+        { iamValid: unlocked.iamValid, iamWarning: unlocked.iamWarning },
+      );
       return reply.code(200).send({ session, vault: unlocked.vault });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Vault login failed.';

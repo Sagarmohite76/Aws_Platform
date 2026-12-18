@@ -6,6 +6,7 @@ import {
   Loader2,
   Plus,
   RefreshCw,
+  ShieldAlert,
   Terminal,
   Trash2,
   X,
@@ -13,14 +14,18 @@ import {
 } from 'lucide-react';
 import {
   createEcrRepository,
+  deleteEcrImage,
   deleteEcrRepository,
+  getEcrImageScanFindings,
   listEcrImages,
   listEcrRepositories,
+  updateEcrRepositorySettings,
 } from '../../api/client';
 import type {
   AwsSessionInfo,
   EcrImageSummary,
   EcrRepositorySummary,
+  EcrScanSummary,
 } from '../../types/aws';
 
 interface EcrViewProps {
@@ -36,12 +41,14 @@ export function EcrView({ session, onSessionExpired }: EcrViewProps) {
   const [repos, setRepos] = useState<EcrRepositorySummary[]>([]);
   const [selected, setSelected] = useState<EcrRepositorySummary | null>(null);
   const [images, setImages] = useState<EcrImageSummary[]>([]);
+  const [scanMap, setScanMap] = useState<Record<string, EcrScanSummary>>({});
   const [loading, setLoading] = useState(true);
   const [loadingImages, setLoadingImages] = useState(false);
 
   const [newRepoName, setNewRepoName] = useState('');
   const [scanOnPush, setScanOnPush] = useState(true);
   const [creating, setCreating] = useState(false);
+  const [confirmDeleteImage, setConfirmDeleteImage] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
@@ -81,6 +88,8 @@ export function EcrView({ session, onSessionExpired }: EcrViewProps) {
   const loadImages = useCallback(
     async (repoName: string) => {
       setLoadingImages(true);
+      setScanMap({});
+      setConfirmDeleteImage(null);
       try {
         const imgs = await listEcrImages(session.sessionId, repoName);
         setImages(imgs);
@@ -147,6 +156,63 @@ export function EcrView({ session, onSessionExpired }: EcrViewProps) {
     }
   }
 
+  async function handleToggleRepoSettings(patch: {
+    scanOnPush?: boolean;
+    imageTagMutability?: 'MUTABLE' | 'IMMUTABLE';
+  }) {
+    if (!selected) return;
+    setError(null);
+    try {
+      await updateEcrRepositorySettings(
+        session.sessionId,
+        selected.repositoryName,
+        patch,
+      );
+      setSuccessMsg(`Updated ECR settings for "${selected.repositoryName}".`);
+      await loadRepos();
+    } catch (err) {
+      if (!handleAuth(err)) {
+        setError(err instanceof Error ? err.message : 'Failed to update repository settings.');
+      }
+    }
+  }
+
+  async function handleDeleteImage(digest: string) {
+    if (!selected) return;
+    setError(null);
+    try {
+      await deleteEcrImage(session.sessionId, selected.repositoryName, digest);
+      setSuccessMsg(`Deleted image ${digest.slice(0, 18)}...`);
+      setConfirmDeleteImage(null);
+      await loadImages(selected.repositoryName);
+    } catch (err) {
+      if (!handleAuth(err)) {
+        setError(err instanceof Error ? err.message : 'Failed to delete image.');
+      }
+    }
+  }
+
+  async function handleScanFindings(digest: string) {
+    if (!selected) return;
+    setError(null);
+    try {
+      const scan = await getEcrImageScanFindings(
+        session.sessionId,
+        selected.repositoryName,
+        digest,
+      );
+      setScanMap((prev) => ({ ...prev, [digest]: scan }));
+    } catch (err) {
+      if (!handleAuth(err)) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : 'No scan findings recorded yet (push or trigger a scan first).',
+        );
+      }
+    }
+  }
+
   async function copyText(text: string, id: string) {
     try {
       await navigator.clipboard.writeText(text);
@@ -172,7 +238,7 @@ export function EcrView({ session, onSessionExpired }: EcrViewProps) {
         <div>
           <h3>Amazon ECR Container Repositories ({repos.length})</h3>
           <p className="muted">
-            Store Docker & OCI images privately in {session.region} and copy ready-to-run Docker push commands.
+            Manage container repositories, tag immutability, vulnerability scan findings, and image cleanup in {session.region}.
           </p>
         </div>
         <button
@@ -279,6 +345,29 @@ export function EcrView({ session, onSessionExpired }: EcrViewProps) {
                   <button
                     type="button"
                     className="btn btn-secondary btn-sm"
+                    onClick={() =>
+                      handleToggleRepoSettings({ scanOnPush: !selected.scanOnPush })
+                    }
+                  >
+                    Scan: {selected.scanOnPush ? 'ON' : 'OFF'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() =>
+                      handleToggleRepoSettings({
+                        imageTagMutability:
+                          selected.imageTagMutability === 'MUTABLE'
+                            ? 'IMMUTABLE'
+                            : 'MUTABLE',
+                      })
+                    }
+                  >
+                    {selected.imageTagMutability}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
                     onClick={() => copyText(selected.repositoryUri, 'uri')}
                   >
                     {copiedId === 'uri' ? <Check size={14} /> : <Copy size={14} />}
@@ -339,30 +428,86 @@ export function EcrView({ session, onSessionExpired }: EcrViewProps) {
                           <th>Tags</th>
                           <th>Size</th>
                           <th>Digest</th>
-                          <th>Pushed At</th>
+                          <th>Scan / Pushed</th>
+                          <th>Actions</th>
                         </tr>
                       </thead>
                       <tbody>
-                        {images.map((img) => (
-                          <tr key={img.imageDigest}>
-                            <td>
-                              <div className="tag-row" style={{ marginTop: 0 }}>
-                                {img.imageTags.map((t) => (
-                                  <span key={t} className="tag">
-                                    {t}
+                        {images.map((img) => {
+                          const scan = scanMap[img.imageDigest];
+                          return (
+                            <tr key={img.imageDigest}>
+                              <td>
+                                <div className="tag-row" style={{ marginTop: 0 }}>
+                                  {img.imageTags.map((t) => (
+                                    <span key={t} className="tag">
+                                      {t}
+                                    </span>
+                                  ))}
+                                </div>
+                              </td>
+                              <td>{formatMb(img.imageSizeInBytes)}</td>
+                              <td className="mono">{img.imageDigest.slice(0, 20)}...</td>
+                              <td>
+                                {scan ? (
+                                  <div className="muted-xs">
+                                    <strong>{scan.status}</strong>:{' '}
+                                    {Object.keys(scan.findingSeverityCounts).length > 0
+                                      ? Object.entries(scan.findingSeverityCounts)
+                                          .map(([k, v]) => `${k}:${v}`)
+                                          .join(', ')
+                                      : '0 findings'}
+                                  </div>
+                                ) : (
+                                  <span className="muted-xs">
+                                    {img.imagePushedAt
+                                      ? new Date(img.imagePushedAt).toLocaleDateString()
+                                      : '-'}
                                   </span>
-                                ))}
-                              </div>
-                            </td>
-                            <td>{formatMb(img.imageSizeInBytes)}</td>
-                            <td className="mono">{img.imageDigest.slice(0, 22)}...</td>
-                            <td>
-                              {img.imagePushedAt
-                                ? new Date(img.imagePushedAt).toLocaleString()
-                                : '-'}
-                            </td>
-                          </tr>
-                        ))}
+                                )}
+                              </td>
+                              <td>
+                                <div className="toolbar-right">
+                                  <button
+                                    type="button"
+                                    className="btn-chip"
+                                    onClick={() => handleScanFindings(img.imageDigest)}
+                                    title="Inspect vulnerability findings"
+                                  >
+                                    <ShieldAlert size={13} /> Scan Report
+                                  </button>
+                                  {confirmDeleteImage === img.imageDigest ? (
+                                    <div className="confirm-delete">
+                                      <button
+                                        type="button"
+                                        className="btn-chip danger"
+                                        onClick={() => handleDeleteImage(img.imageDigest)}
+                                      >
+                                        Confirm
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="btn-chip"
+                                        onClick={() => setConfirmDeleteImage(null)}
+                                      >
+                                        Cancel
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      className="btn-chip danger-ghost"
+                                      onClick={() => setConfirmDeleteImage(img.imageDigest)}
+                                      title="Delete image"
+                                    >
+                                      <Trash2 size={13} />
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>

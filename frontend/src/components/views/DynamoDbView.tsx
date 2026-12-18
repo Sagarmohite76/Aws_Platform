@@ -3,16 +3,20 @@ import {
   Loader2,
   Plus,
   RefreshCw,
+  Search,
   Table2,
   Trash2,
   X,
   XCircle,
 } from 'lucide-react';
+import { CustomSelect } from '../CustomSelect';
 import {
   createDynamoTable,
   deleteDynamoItem,
+  deleteDynamoTable,
   listDynamoTables,
   putDynamoItem,
+  queryDynamoTable,
   scanDynamoTable,
 } from '../../api/client';
 import type { AwsSessionInfo, DynamoTableSummary } from '../../types/aws';
@@ -30,6 +34,13 @@ export function DynamoDbView({ session, onSessionExpired }: DynamoDbViewProps) {
   const [scanning, setScanning] = useState(false);
   const [itemJson, setItemJson] = useState('{\n  "id": "student-1",\n  "name": "Alice"\n}');
   const [savingItem, setSavingItem] = useState(false);
+  const [confirmDeleteTable, setConfirmDeleteTable] = useState(false);
+
+  // Query state
+  const [queryPkVal, setQueryPkVal] = useState('');
+  const [querySkVal, setQuerySkVal] = useState('');
+  const [querying, setQuerying] = useState(false);
+
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
@@ -37,6 +48,8 @@ export function DynamoDbView({ session, onSessionExpired }: DynamoDbViewProps) {
   const [newTableName, setNewTableName] = useState('student-lab-items');
   const [pkName, setPkName] = useState('id');
   const [pkType, setPkType] = useState<'S' | 'N'>('S');
+  const [skName, setSkName] = useState('');
+  const [skType, setSkType] = useState<'S' | 'N'>('S');
   const [creatingTable, setCreatingTable] = useState(false);
 
   const handleAuth = useCallback(
@@ -93,6 +106,9 @@ export function DynamoDbView({ session, onSessionExpired }: DynamoDbViewProps) {
 
   useEffect(() => {
     if (selected) {
+      setConfirmDeleteTable(false);
+      setQueryPkVal('');
+      setQuerySkVal('');
       loadItems(selected);
       const hashKey = selected.keySchema.find((k) => k.keyType === 'HASH')?.attributeName ?? 'id';
       const rangeKey = selected.keySchema.find((k) => k.keyType === 'RANGE')?.attributeName;
@@ -104,6 +120,50 @@ export function DynamoDbView({ session, onSessionExpired }: DynamoDbViewProps) {
       setItems([]);
     }
   }, [selected, loadItems]);
+
+  async function handleQuery(e: FormEvent) {
+    e.preventDefault();
+    if (!selected || !queryPkVal.trim()) return;
+    const pkSchema = selected.keySchema.find((k) => k.keyType === 'HASH');
+    if (!pkSchema) return;
+
+    const pkAttrType = selected.attributeDefinitions.find(
+      (a) => a.attributeName === pkSchema.attributeName,
+    )?.attributeType;
+    const pkVal: string | number =
+      pkAttrType === 'N' ? Number(queryPkVal.trim()) : queryPkVal.trim();
+
+    const skSchema = selected.keySchema.find((k) => k.keyType === 'RANGE');
+    const skAttrType = skSchema
+      ? selected.attributeDefinitions.find((a) => a.attributeName === skSchema.attributeName)
+          ?.attributeType
+      : undefined;
+    const skVal =
+      skSchema && querySkVal.trim()
+        ? skAttrType === 'N'
+          ? Number(querySkVal.trim())
+          : querySkVal.trim()
+        : undefined;
+
+    setQuerying(true);
+    setError(null);
+    try {
+      const rows = await queryDynamoTable(session.sessionId, selected.tableName, {
+        partitionKeyName: pkSchema.attributeName,
+        partitionKeyValue: pkVal,
+        sortKeyName: skSchema?.attributeName,
+        sortKeyValue: skVal,
+      });
+      setItems(rows);
+      setSuccessMsg(`Query returned ${rows.length} matching item(s).`);
+    } catch (err) {
+      if (!handleAuth(err)) {
+        setError(err instanceof Error ? err.message : 'DynamoDB Query failed.');
+      }
+    } finally {
+      setQuerying(false);
+    }
+  }
 
   async function handlePutItem(e: FormEvent) {
     e.preventDefault();
@@ -160,6 +220,8 @@ export function DynamoDbView({ session, onSessionExpired }: DynamoDbViewProps) {
         tableName: newTableName.trim(),
         partitionKey: pkName.trim(),
         partitionKeyType: pkType,
+        sortKey: skName.trim() || undefined,
+        sortKeyType: skName.trim() ? skType : undefined,
       });
       setSuccessMsg(`Created On-Demand DynamoDB table "${newTableName}".`);
       setShowCreate(false);
@@ -172,6 +234,25 @@ export function DynamoDbView({ session, onSessionExpired }: DynamoDbViewProps) {
       setCreatingTable(false);
     }
   }
+
+  async function handleDeleteTable() {
+    if (!selected) return;
+    setError(null);
+    try {
+      await deleteDynamoTable(session.sessionId, selected.tableName);
+      setSuccessMsg(`Deleting DynamoDB table "${selected.tableName}".`);
+      setConfirmDeleteTable(false);
+      setSelected(null);
+      await loadTables();
+    } catch (err) {
+      if (!handleAuth(err)) {
+        setError(err instanceof Error ? err.message : 'Failed to delete table.');
+      }
+    }
+  }
+
+  const pkSchema = selected?.keySchema.find((k) => k.keyType === 'HASH');
+  const skSchema = selected?.keySchema.find((k) => k.keyType === 'RANGE');
 
   return (
     <div className="view-stack">
@@ -241,6 +322,7 @@ export function DynamoDbView({ session, onSessionExpired }: DynamoDbViewProps) {
                     <div className="resource-item-meta">
                       <span className="tag">{t.billingMode}</span>
                       <span>~{t.itemCount} items</span>
+                      {t.gsiCount > 0 && <span>{t.gsiCount} GSIs</span>}
                     </div>
                   </button>
                 </li>
@@ -253,7 +335,7 @@ export function DynamoDbView({ session, onSessionExpired }: DynamoDbViewProps) {
           {!selected ? (
             <div className="empty-box-sm">
               <Table2 size={30} />
-              <p>Select or create a DynamoDB table to browse and insert JSON items.</p>
+              <p>Select or create a DynamoDB table to query, scan, and manage items.</p>
             </div>
           ) : (
             <div className="detail-stack">
@@ -264,19 +346,81 @@ export function DynamoDbView({ session, onSessionExpired }: DynamoDbViewProps) {
                     Keys:{' '}
                     {selected.keySchema
                       .map((k) => `${k.attributeName} (${k.keyType})`)
-                      .join(', ')}
+                      .join(', ')}{' '}
+                    • GSIs: {selected.gsiCount} • Streams:{' '}
+                    {selected.streamEnabled ? 'Enabled' : 'Off'}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => loadItems(selected)}
-                  disabled={scanning}
-                >
-                  <RefreshCw size={14} className={scanning ? 'spin' : ''} />
-                  Scan Items
-                </button>
+                <div className="toolbar-right">
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => loadItems(selected)}
+                    disabled={scanning}
+                  >
+                    <RefreshCw size={14} className={scanning ? 'spin' : ''} />
+                    Scan All
+                  </button>
+                  {confirmDeleteTable ? (
+                    <div className="confirm-delete">
+                      <button
+                        type="button"
+                        className="btn-chip danger"
+                        onClick={handleDeleteTable}
+                      >
+                        Confirm Delete
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-chip"
+                        onClick={() => setConfirmDeleteTable(false)}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn-chip danger-ghost"
+                      onClick={() => setConfirmDeleteTable(true)}
+                      title="Delete table"
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  )}
+                </div>
               </div>
+
+              {pkSchema && (
+                <form onSubmit={handleQuery} className="invoker-box">
+                  <h4>Query by Key</h4>
+                  <div className="inline-create-form" style={{ marginTop: 0 }}>
+                    <input
+                      type="text"
+                      placeholder={`${pkSchema.attributeName} (Partition Key)`}
+                      value={queryPkVal}
+                      onChange={(e) => setQueryPkVal(e.target.value)}
+                      required
+                    />
+                    {skSchema && (
+                      <input
+                        type="text"
+                        placeholder={`${skSchema.attributeName} (Optional Sort Key)`}
+                        value={querySkVal}
+                        onChange={(e) => setQuerySkVal(e.target.value)}
+                      />
+                    )}
+                    <button
+                      type="submit"
+                      className="btn btn-secondary btn-sm"
+                      disabled={querying || !queryPkVal.trim()}
+                    >
+                      <Search size={14} />
+                      {querying ? 'Querying...' : 'Query'}
+                    </button>
+                  </div>
+                </form>
+              )}
 
               <form onSubmit={handlePutItem} className="invoker-box">
                 <h4>Put Item (JSON)</h4>
@@ -294,13 +438,13 @@ export function DynamoDbView({ session, onSessionExpired }: DynamoDbViewProps) {
               </form>
 
               <div>
-                <h4>Scanned Items ({items.length})</h4>
-                {scanning ? (
+                <h4>Returned Items ({items.length})</h4>
+                {scanning || querying ? (
                   <div className="empty-box-sm">
                     <Loader2 size={22} className="spin" />
                   </div>
                 ) : items.length === 0 ? (
-                  <p className="muted">No items found in table.</p>
+                  <p className="muted">No items found matching current view.</p>
                 ) : (
                   <div className="dynamo-items-list">
                     {items.map((item, idx) => (
@@ -330,7 +474,7 @@ export function DynamoDbView({ session, onSessionExpired }: DynamoDbViewProps) {
             <div className="modal-header">
               <div>
                 <h3>Create On-Demand DynamoDB Table</h3>
-                <p className="muted">Uses PAY_PER_REQUEST billing (ideal for student labs).</p>
+                <p className="muted">Uses PAY_PER_REQUEST billing (no idle cost).</p>
               </div>
               <button type="button" className="icon-btn" onClick={() => setShowCreate(false)}>
                 <X size={20} />
@@ -359,15 +503,40 @@ export function DynamoDbView({ session, onSessionExpired }: DynamoDbViewProps) {
                   />
                 </div>
                 <div className="field">
-                  <label htmlFor="dynPkType">Key Type</label>
-                  <select
+                  <label htmlFor="dynPkType">Partition Type</label>
+                  <CustomSelect
                     id="dynPkType"
                     value={pkType}
-                    onChange={(e) => setPkType(e.target.value as 'S' | 'N')}
-                  >
-                    <option value="S">String (S)</option>
-                    <option value="N">Number (N)</option>
-                  </select>
+                    onChange={(val) => setPkType(val as 'S' | 'N')}
+                    options={[
+                      { value: 'S', label: 'String', badge: 'S' },
+                      { value: 'N', label: 'Number', badge: 'N' },
+                    ]}
+                  />
+                </div>
+              </div>
+              <div className="two-col">
+                <div className="field">
+                  <label htmlFor="dynSk">Sort Key (Optional)</label>
+                  <input
+                    id="dynSk"
+                    type="text"
+                    placeholder="e.g. createdAt"
+                    value={skName}
+                    onChange={(e) => setSkName(e.target.value)}
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="dynSkType">Sort Key Type</label>
+                  <CustomSelect
+                    id="dynSkType"
+                    value={skType}
+                    onChange={(val) => setSkType(val as 'S' | 'N')}
+                    options={[
+                      { value: 'S', label: 'String', badge: 'S' },
+                      { value: 'N', label: 'Number', badge: 'N' },
+                    ]}
+                  />
                 </div>
               </div>
               <div className="modal-footer">

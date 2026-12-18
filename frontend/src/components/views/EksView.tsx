@@ -6,11 +6,13 @@ import {
   Layers,
   Loader2,
   RefreshCw,
+  Sliders,
   Terminal,
+  X,
   XCircle,
 } from 'lucide-react';
-import { listEksClusters } from '../../api/client';
-import type { AwsSessionInfo, EksClusterSummary } from '../../types/aws';
+import { listEksClusters, scaleEksNodegroup } from '../../api/client';
+import type { AwsSessionInfo, EksClusterSummary, EksNodegroupSummary } from '../../types/aws';
 
 interface EksViewProps {
   session: AwsSessionInfo;
@@ -21,7 +23,12 @@ export function EksView({ session, onSessionExpired }: EksViewProps) {
   const [clusters, setClusters] = useState<EksClusterSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [copiedName, setCopiedName] = useState<string | null>(null);
+  const [scalingKey, setScalingKey] = useState<string | null>(null);
+  const [scaleDrafts, setScaleDrafts] = useState<
+    Record<string, { min: number; desired: number; max: number }>
+  >({});
   const [error, setError] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
   const loadEks = useCallback(async () => {
     setLoading(true);
@@ -29,6 +36,17 @@ export function EksView({ session, onSessionExpired }: EksViewProps) {
     try {
       const list = await listEksClusters(session.sessionId);
       setClusters(list);
+      const drafts: Record<string, { min: number; desired: number; max: number }> = {};
+      for (const c of list) {
+        for (const ng of c.nodegroups) {
+          drafts[`${c.name}:${ng.nodegroupName}`] = {
+            min: ng.minSize,
+            desired: ng.desiredSize,
+            max: ng.maxSize,
+          };
+        }
+      }
+      setScaleDrafts(drafts);
     } catch (err) {
       if ((err as { status?: number })?.status === 401) {
         onSessionExpired();
@@ -43,6 +61,40 @@ export function EksView({ session, onSessionExpired }: EksViewProps) {
   useEffect(() => {
     loadEks();
   }, [loadEks, session.region]);
+
+  async function handleScale(clusterName: string, ng: EksNodegroupSummary) {
+    const key = `${clusterName}:${ng.nodegroupName}`;
+    const draft = scaleDrafts[key];
+    if (!draft) return;
+
+    setScalingKey(key);
+    setError(null);
+    setSuccessMsg(null);
+    try {
+      const res = await scaleEksNodegroup(
+        session.sessionId,
+        clusterName,
+        ng.nodegroupName,
+        {
+          minSize: draft.min,
+          desiredSize: draft.desired,
+          maxSize: draft.max,
+        },
+      );
+      setSuccessMsg(
+        `Submitted nodegroup scaling for "${ng.nodegroupName}" (Update status: ${res.status}).`,
+      );
+      await loadEks();
+    } catch (err) {
+      if ((err as { status?: number })?.status === 401) {
+        onSessionExpired();
+        return;
+      }
+      setError(err instanceof Error ? err.message : 'Failed to scale EKS nodegroup.');
+    } finally {
+      setScalingKey(null);
+    }
+  }
 
   async function copyKubeconfig(clusterName: string) {
     const cmd = `aws eks update-kubeconfig --region ${session.region} --name ${clusterName}`;
@@ -61,7 +113,7 @@ export function EksView({ session, onSessionExpired }: EksViewProps) {
         <div>
           <h3>Amazon EKS Kubernetes Clusters ({clusters.length})</h3>
           <p className="muted">
-            Inspect control plane versions, API endpoints, managed node groups, and copy <code>kubectl</code> setup commands.
+            Inspect control planes, add-ons, Fargate profiles, scale managed node groups, and copy <code>kubectl</code> setup commands.
           </p>
         </div>
         <button
@@ -78,9 +130,18 @@ export function EksView({ session, onSessionExpired }: EksViewProps) {
       <div className="alert alert-warning">
         <AlertTriangle size={18} />
         <span>
-          <strong>Student Cost Warning:</strong> Unlike EC2 or RDS, an EKS control plane cannot be paused and bills <strong>$0.10/hour (~$73/month)</strong> continuously (plus worker node EC2 costs). Always delete EKS lab clusters when finished!
+          <strong>Cost Warning:</strong> An EKS control plane bills <strong>$0.10/hour (~$73/month)</strong> continuously while it exists. Scale nodegroups to 0 when idle and delete lab clusters when done.
         </span>
       </div>
+
+      {successMsg && (
+        <div className="alert alert-success dismissible">
+          <span>{successMsg}</span>
+          <button type="button" className="icon-btn" onClick={() => setSuccessMsg(null)}>
+            <X size={16} />
+          </button>
+        </div>
+      )}
 
       {error && (
         <div className="alert alert-error">
@@ -141,6 +202,35 @@ export function EksView({ session, onSessionExpired }: EksViewProps) {
                   </div>
                 </div>
 
+                {(cluster.addons?.length > 0 || cluster.fargateProfiles?.length > 0) && (
+                  <div className="two-col">
+                    {cluster.addons?.length > 0 && (
+                      <div>
+                        <span className="muted-xs">Installed EKS Add-ons:</span>
+                        <div className="tag-row">
+                          {cluster.addons.map((a) => (
+                            <span key={a} className="tag">
+                              {a}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    {cluster.fargateProfiles?.length > 0 && (
+                      <div>
+                        <span className="muted-xs">Fargate Profiles:</span>
+                        <div className="tag-row">
+                          {cluster.fargateProfiles.map((fp) => (
+                            <span key={fp} className="tag">
+                              {fp}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 <div className="code-panel">
                   <div className="code-panel-bar">
                     <span>
@@ -179,36 +269,95 @@ export function EksView({ session, onSessionExpired }: EksViewProps) {
                             <th>Node Group</th>
                             <th>Status</th>
                             <th>Instance Types</th>
-                            <th>Capacity Type</th>
                             <th>Scaling (Min / Desired / Max)</th>
+                            <th>Apply Scale</th>
                           </tr>
                         </thead>
                         <tbody>
-                          {cluster.nodegroups.map((ng) => (
-                            <tr key={ng.nodegroupName}>
-                              <td>
-                                <strong>{ng.nodegroupName}</strong>
-                              </td>
-                              <td>
-                                <span
-                                  className={`badge ${
-                                    ng.status === 'ACTIVE'
-                                      ? 'badge-accessible'
-                                      : 'badge-warning'
-                                  }`}
-                                >
-                                  {ng.status}
-                                </span>
-                              </td>
-                              <td>{ng.instanceTypes.join(', ') || '-'}</td>
-                              <td>
-                                <span className="tag">{ng.capacityType || 'ON_DEMAND'}</span>
-                              </td>
-                              <td>
-                                {ng.minSize} / <strong>{ng.desiredSize}</strong> / {ng.maxSize}
-                              </td>
-                            </tr>
-                          ))}
+                          {cluster.nodegroups.map((ng) => {
+                            const key = `${cluster.name}:${ng.nodegroupName}`;
+                            const draft = scaleDrafts[key] ?? {
+                              min: ng.minSize,
+                              desired: ng.desiredSize,
+                              max: ng.maxSize,
+                            };
+                            return (
+                              <tr key={ng.nodegroupName}>
+                                <td>
+                                  <strong>{ng.nodegroupName}</strong>
+                                  <div className="muted-xs">{ng.capacityType || 'ON_DEMAND'}</div>
+                                </td>
+                                <td>
+                                  <span
+                                    className={`badge ${
+                                      ng.status === 'ACTIVE'
+                                        ? 'badge-accessible'
+                                        : 'badge-warning'
+                                    }`}
+                                  >
+                                    {ng.status}
+                                  </span>
+                                </td>
+                                <td>{ng.instanceTypes.join(', ') || '-'}</td>
+                                <td>
+                                  <div className="scale-inputs-row">
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      max={50}
+                                      value={draft.min}
+                                      onChange={(e) =>
+                                        setScaleDrafts((prev) => ({
+                                          ...prev,
+                                          [key]: { ...draft, min: Number(e.target.value) },
+                                        }))
+                                      }
+                                      title="Min Size"
+                                    />
+                                    <span>/</span>
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      max={50}
+                                      value={draft.desired}
+                                      onChange={(e) =>
+                                        setScaleDrafts((prev) => ({
+                                          ...prev,
+                                          [key]: { ...draft, desired: Number(e.target.value) },
+                                        }))
+                                      }
+                                      title="Desired Size"
+                                    />
+                                    <span>/</span>
+                                    <input
+                                      type="number"
+                                      min={1}
+                                      max={100}
+                                      value={draft.max}
+                                      onChange={(e) =>
+                                        setScaleDrafts((prev) => ({
+                                          ...prev,
+                                          [key]: { ...draft, max: Number(e.target.value) },
+                                        }))
+                                      }
+                                      title="Max Size"
+                                    />
+                                  </div>
+                                </td>
+                                <td>
+                                  <button
+                                    type="button"
+                                    className="btn btn-secondary btn-sm"
+                                    disabled={scalingKey === key}
+                                    onClick={() => handleScale(cluster.name, ng)}
+                                  >
+                                    <Sliders size={13} />
+                                    {scalingKey === key ? 'Scaling...' : 'Apply'}
+                                  </button>
+                                </td>
+                              </tr>
+                            );
+                          })}
                         </tbody>
                       </table>
                     </div>

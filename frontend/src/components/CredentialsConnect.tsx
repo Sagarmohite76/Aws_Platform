@@ -26,6 +26,7 @@ import {
   saveEncryptedVault,
   verifyAwsCredentials,
 } from '../api/client';
+import { CustomSelect } from './CustomSelect';
 import { RegionDropdown } from './RegionDropdown';
 import type {
   AwsCredentialsForm,
@@ -359,20 +360,23 @@ export function CredentialsConnect({ onConnected }: CredentialsConnectProps) {
                           Login with another profile name
                         </button>
                       </div>
-                      <select
+                      <CustomSelect
                         id="savedVaultSelect"
+                        icon={<Database size={14} />}
                         value={selectedVaultId}
-                        onChange={(e) => {
-                          setSelectedVaultId(e.target.value);
+                        searchable={savedVaults.length > 4}
+                        searchPlaceholder="Search saved profiles..."
+                        onChange={(val) => {
+                          setSelectedVaultId(val);
                           setVaultLoginError(null);
                         }}
-                      >
-                        {savedVaults.map((v) => (
-                          <option key={v.vaultId} value={v.vaultId}>
-                            {v.profileName} — Account {v.accountId} ({v.region})
-                          </option>
-                        ))}
-                      </select>
+                        options={savedVaults.map((v) => ({
+                          value: v.vaultId,
+                          label: v.profileName,
+                          badge: `${v.region}`,
+                          subtitle: `Account ${v.accountId}`,
+                        }))}
+                      />
                       {activeSavedVault && (
                         <span className="muted-xs mono">
                           ARN: {activeSavedVault.arn}

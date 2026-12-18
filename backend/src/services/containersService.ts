@@ -1,16 +1,23 @@
 import {
+  BatchDeleteImageCommand,
   CreateRepositoryCommand,
   DeleteRepositoryCommand,
+  DescribeImageScanFindingsCommand,
   DescribeImagesCommand,
   DescribeRepositoriesCommand,
   ECRClient,
+  PutImageScanningConfigurationCommand,
+  PutImageTagMutabilityCommand,
 } from '@aws-sdk/client-ecr';
 import {
   DescribeClusterCommand,
   DescribeNodegroupCommand,
   EKSClient,
+  ListAddonsCommand,
   ListClustersCommand,
+  ListFargateProfilesCommand,
   ListNodegroupsCommand,
+  UpdateNodegroupConfigCommand,
 } from '@aws-sdk/client-eks';
 import { buildAwsClientConfig } from './awsClientFactory.js';
 import type { AwsCredentialsInput } from '../types/aws.js';
@@ -30,6 +37,12 @@ export interface EcrImageSummary {
   imageTags: string[];
   imageSizeInBytes: number;
   imagePushedAt?: string;
+}
+
+export interface EcrScanSummary {
+  status: string;
+  description?: string;
+  findingSeverityCounts: Record<string, number>;
 }
 
 export async function listEcrRepositories(
@@ -67,8 +80,36 @@ export async function createEcrRepository(
     repositoryUri: repo?.repositoryUri ?? '',
     imageTagMutability: repo?.imageTagMutability ?? 'MUTABLE',
     scanOnPush: Boolean(repo?.imageScanningConfiguration?.scanOnPush),
-    createdAt: repo?.createdAt ? repo.createdAt.toISOString() : undefined,
+    createdAt: repo?.createdAt ? repo?.createdAt.toISOString() : undefined,
   };
+}
+
+export async function updateEcrRepositorySettings(
+  credentials: AwsCredentialsInput,
+  repositoryName: string,
+  params: {
+    scanOnPush?: boolean;
+    imageTagMutability?: 'MUTABLE' | 'IMMUTABLE';
+  },
+) {
+  const client = new ECRClient(buildAwsClientConfig(credentials));
+  if (params.scanOnPush !== undefined) {
+    await client.send(
+      new PutImageScanningConfigurationCommand({
+        repositoryName,
+        imageScanningConfiguration: { scanOnPush: params.scanOnPush },
+      }),
+    );
+  }
+  if (params.imageTagMutability !== undefined) {
+    await client.send(
+      new PutImageTagMutabilityCommand({
+        repositoryName,
+        imageTagMutability: params.imageTagMutability,
+      }),
+    );
+  }
+  return { repositoryName, updated: true };
 }
 
 export async function deleteEcrRepository(
@@ -111,6 +152,40 @@ export async function listEcrImages(
     });
 }
 
+export async function deleteEcrImage(
+  credentials: AwsCredentialsInput,
+  repositoryName: string,
+  imageDigest: string,
+): Promise<void> {
+  const client = new ECRClient(buildAwsClientConfig(credentials));
+  await client.send(
+    new BatchDeleteImageCommand({
+      repositoryName,
+      imageIds: [{ imageDigest }],
+    }),
+  );
+}
+
+export async function getEcrImageScanFindings(
+  credentials: AwsCredentialsInput,
+  repositoryName: string,
+  imageDigest: string,
+): Promise<EcrScanSummary> {
+  const client = new ECRClient(buildAwsClientConfig(credentials));
+  const res = await client.send(
+    new DescribeImageScanFindingsCommand({
+      repositoryName,
+      imageId: { imageDigest },
+      maxResults: 25,
+    }),
+  );
+  return {
+    status: res.imageScanStatus?.status ?? 'UNKNOWN',
+    description: res.imageScanStatus?.description,
+    findingSeverityCounts: res.imageScanFindings?.findingSeverityCounts ?? {},
+  };
+}
+
 // ---- Amazon EKS ----
 export interface EksNodegroupSummary {
   nodegroupName: string;
@@ -132,6 +207,8 @@ export interface EksClusterSummary {
   endpoint?: string;
   vpcId?: string;
   createdAt?: string;
+  addons: string[];
+  fargateProfiles: string[];
   nodegroups: EksNodegroupSummary[];
 }
 
@@ -147,9 +224,17 @@ export async function listEksClusters(
       try {
         const desc = await client.send(new DescribeClusterCommand({ name }));
         const c = desc.cluster;
-        const ngListRes = await client
-          .send(new ListNodegroupsCommand({ clusterName: name, maxResults: 20 }))
-          .catch(() => ({ nodegroups: [] as string[] }));
+        const [ngListRes, addonsRes, fargateRes] = await Promise.all([
+          client
+            .send(new ListNodegroupsCommand({ clusterName: name, maxResults: 20 }))
+            .catch(() => ({ nodegroups: [] as string[] })),
+          client
+            .send(new ListAddonsCommand({ clusterName: name, maxResults: 20 }))
+            .catch(() => ({ addons: [] as string[] })),
+          client
+            .send(new ListFargateProfilesCommand({ clusterName: name, maxResults: 20 }))
+            .catch(() => ({ fargateProfileNames: [] as string[] })),
+        ]);
 
         const nodegroups = await Promise.all(
           (ngListRes.nodegroups ?? []).map(async (ngName) => {
@@ -193,6 +278,8 @@ export async function listEksClusters(
           endpoint: c?.endpoint,
           vpcId: c?.resourcesVpcConfig?.vpcId,
           createdAt: c?.createdAt ? c.createdAt.toISOString() : undefined,
+          addons: addonsRes.addons ?? [],
+          fargateProfiles: fargateRes.fargateProfileNames ?? [],
           nodegroups,
         };
       } catch {
@@ -201,6 +288,8 @@ export async function listEksClusters(
           arn: '',
           status: 'UNKNOWN',
           version: '-',
+          addons: [],
+          fargateProfiles: [],
           nodegroups: [],
         };
       }
@@ -208,4 +297,32 @@ export async function listEksClusters(
   );
 
   return clusters;
+}
+
+export async function scaleEksNodegroup(
+  credentials: AwsCredentialsInput,
+  params: {
+    clusterName: string;
+    nodegroupName: string;
+    minSize: number;
+    desiredSize: number;
+    maxSize: number;
+  },
+) {
+  const client = new EKSClient(buildAwsClientConfig(credentials));
+  const res = await client.send(
+    new UpdateNodegroupConfigCommand({
+      clusterName: params.clusterName,
+      nodegroupName: params.nodegroupName,
+      scalingConfig: {
+        minSize: params.minSize,
+        desiredSize: params.desiredSize,
+        maxSize: params.maxSize,
+      },
+    }),
+  );
+  return {
+    updateId: res.update?.id ?? '',
+    status: res.update?.status ?? 'InProgress',
+  };
 }

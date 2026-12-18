@@ -8,6 +8,9 @@ import type {
 interface SealedTokenPayload {
   type: 'verify' | 'session';
   jti: string;
+  vaultId?: string;
+  iamValid?: boolean;
+  iamWarning?: string;
   credentials: AwsCredentialsInput;
   identity: AwsCallerIdentity;
   connectedAt: string;
@@ -16,6 +19,9 @@ interface SealedTokenPayload {
 
 interface ActiveSession {
   sessionId: string;
+  vaultId?: string;
+  iamValid?: boolean;
+  iamWarning?: string;
   credentials: AwsCredentialsInput;
   identity: AwsCallerIdentity;
   connectedAt: string;
@@ -106,11 +112,18 @@ export function consumeVerificationToken(
 export function createActiveSession(
   credentials: AwsCredentialsInput,
   identity: AwsCallerIdentity,
+  vaultId?: string,
+  iamStatus?: { iamValid?: boolean; iamWarning?: string },
 ): AwsSessionInfo {
   const connectedAt = new Date().toISOString();
+  const iamValid = iamStatus?.iamValid ?? true;
+  const iamWarning = iamStatus?.iamWarning;
   const sessionId = sealPayload({
     type: 'session',
     jti: crypto.randomUUID(),
+    vaultId,
+    iamValid,
+    iamWarning,
     credentials,
     identity,
     connectedAt,
@@ -119,6 +132,9 @@ export function createActiveSession(
 
   return {
     sessionId,
+    vaultId,
+    iamValid,
+    iamWarning,
     region: credentials.region,
     endpoint: credentials.endpoint,
     defaultBucket: credentials.defaultBucket,
@@ -143,6 +159,9 @@ export function getActiveSession(sessionId: string): ActiveSession | null {
 
   return {
     sessionId,
+    vaultId: payload.vaultId,
+    iamValid: payload.iamValid ?? true,
+    iamWarning: payload.iamWarning,
     credentials: payload.credentials,
     identity: payload.identity,
     connectedAt: payload.connectedAt,
@@ -165,6 +184,9 @@ export function updateSessionRegion(
   const nextSessionId = sealPayload({
     type: 'session',
     jti: crypto.randomUUID(),
+    vaultId: session.vaultId,
+    iamValid: session.iamValid,
+    iamWarning: session.iamWarning,
     credentials: updatedCredentials,
     identity: session.identity,
     connectedAt: session.connectedAt,
@@ -173,6 +195,9 @@ export function updateSessionRegion(
 
   return {
     sessionId: nextSessionId,
+    vaultId: session.vaultId,
+    iamValid: session.iamValid,
+    iamWarning: session.iamWarning,
     region: updatedCredentials.region,
     endpoint: updatedCredentials.endpoint,
     defaultBucket: updatedCredentials.defaultBucket,
@@ -186,6 +211,9 @@ export function getSessionPublicInfo(sessionId: string): AwsSessionInfo | null {
   if (!session) return null;
   return {
     sessionId: session.sessionId,
+    vaultId: session.vaultId,
+    iamValid: session.iamValid,
+    iamWarning: session.iamWarning,
     region: session.credentials.region,
     endpoint: session.credentials.endpoint,
     defaultBucket: session.credentials.defaultBucket,

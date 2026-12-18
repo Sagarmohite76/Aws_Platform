@@ -12,6 +12,7 @@
     "test": "npm run build && node --test dist/tests/api.test.js"
   },
   "dependencies": {
+    "@aws-sdk/client-billing": "^3.1193.0",
     "@aws-sdk/client-budgets": "^3.758.0",
     "@aws-sdk/client-cloudwatch-logs": "^3.758.0",
     "@aws-sdk/client-cost-explorer": "^3.758.0",

@@ -2,12 +2,14 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
+  Award,
   Coins,
   CreditCard,
   Flame,
   Info,
   Loader2,
   RefreshCw,
+  TrendingUp,
   Wallet,
   XCircle,
 } from 'lucide-react';
@@ -115,7 +117,7 @@ export function BillingCreditsView({
         <div>
           <h3>AWS Credits, Spend & Active Resource Burn</h3>
           <p className="muted">
-            Track Month-to-Date AWS Cost Explorer usage, credits applied per service, and active resources burning credits right now.
+            Live AWS Billing Credits, Cost Explorer MTD usage, 14-day daily trend, and running resource burn scanner.
           </p>
         </div>
         <button
@@ -139,11 +141,99 @@ export function BillingCreditsView({
       {loading ? (
         <div className="card loading-card">
           <Loader2 size={28} className="spin" />
-          <p>Fetching AWS Cost Explorer, Budgets & scanning active resources...</p>
+          <p>Fetching AWS Billing Credits, Cost Explorer, Budgets & scanning resources...</p>
         </div>
       ) : (
         report && (
           <>
+            {/* Real-Time AWS Billing Credits Section (@aws-sdk/client-billing GetCredits) */}
+            <section className="card">
+              <div className="section-head">
+                <div className="guide-title">
+                  <div className="icon-badge">
+                    <Award size={20} />
+                  </div>
+                  <div>
+                    <h3>Live AWS Promotional Credits (Billing API)</h3>
+                    <p className="muted">
+                      Queried directly from AWS Billing <code>GetCredits</code> for Account{' '}
+                      <code>{session.identity.accountId}</code>.
+                    </p>
+                  </div>
+                </div>
+                {report.awsCreditsAvailable && (
+                  <span className="badge badge-accessible">
+                    Remaining: {formatUsd(report.awsCreditsTotalRemainingUsd)} /{' '}
+                    {formatUsd(report.awsCreditsTotalInitialUsd)}
+                  </span>
+                )}
+              </div>
+
+              {!report.awsCreditsAvailable ? (
+                <div className="alert alert-warning">
+                  <AlertTriangle size={18} />
+                  <div>
+                    <strong>Billing Credits API Not Accessible:</strong>{' '}
+                    {report.awsCreditsMessage}
+                    <div className="muted" style={{ marginTop: 4 }}>
+                      Ensure Root &quot;IAM user/role access to Billing information&quot; is activated and IAM policy includes <code>billing:GetCredits</code>.
+                    </div>
+                  </div>
+                </div>
+              ) : report.awsCredits.length === 0 ? (
+                <div className="empty-box-sm">
+                  <Award size={26} />
+                  <p>No active AWS promotional credits returned in the last 360 days.</p>
+                </div>
+              ) : (
+                <div className="table-wrap">
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>Description / Credit ID</th>
+                        <th>Type</th>
+                        <th>Status</th>
+                        <th>Initial</th>
+                        <th>Remaining</th>
+                        <th>Expires</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {report.awsCredits.map((c) => (
+                        <tr key={c.creditId}>
+                          <td>
+                            <strong>{c.description}</strong>
+                            <div className="muted-xs mono">{c.creditId}</div>
+                          </td>
+                          <td>
+                            <span className="tag">{c.creditType}</span>
+                          </td>
+                          <td>
+                            <span
+                              className={`badge ${
+                                c.creditStatus === 'ENABLED'
+                                  ? 'badge-accessible'
+                                  : 'badge-denied'
+                              }`}
+                            >
+                              {c.creditStatus}
+                            </span>
+                          </td>
+                          <td>{formatUsd(c.initialAmountUsd)}</td>
+                          <td className="text-success">
+                            <strong>{formatUsd(c.remainingAmountUsd)}</strong>
+                          </td>
+                          <td className="mono">
+                            {c.endDate ? new Date(c.endDate).toLocaleDateString() : '—'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+
             {/* Credit Allowance & Remaining Calculator */}
             <section className="card">
               <div className="section-head">
@@ -152,7 +242,7 @@ export function BillingCreditsView({
                     <Wallet size={20} />
                   </div>
                   <div>
-                    <h3>Student Credit Wallet Tracker</h3>
+                    <h3>Credit Wallet Tracker</h3>
                     <p className="muted">
                       Billing period: <code>{report.periodStart}</code> to{' '}
                       <code>{report.periodEnd}</code> (UTC)
@@ -274,7 +364,7 @@ export function BillingCreditsView({
                   <div>
                     <strong>Cost Explorer Unavailable:</strong> {report.costExplorerMessage}
                     <div className="muted" style={{ marginTop: 4 }}>
-                      To view live per-service credit usage, enable Cost Explorer in the AWS Billing Console and ensure IAM has <code>ce:GetCostAndUsage</code>. Meanwhile, see the live Active Resource Burn scanner below!
+                      Enable Cost Explorer in AWS Billing Console and ensure IAM has <code>ce:GetCostAndUsage</code>.
                     </div>
                   </div>
                 </div>
@@ -342,6 +432,50 @@ export function BillingCreditsView({
               )}
             </section>
 
+            {/* 14-Day Daily Spend Trend */}
+            {report.costExplorerAvailable && report.dailyTrend && report.dailyTrend.length > 0 && (
+              <section className="card">
+                <div className="section-head">
+                  <div className="guide-title">
+                    <div className="icon-badge secondary">
+                      <TrendingUp size={20} />
+                    </div>
+                    <div>
+                      <h3>14-Day Daily Usage & Credit Burn</h3>
+                      <p className="muted">Day-by-day Cost Explorer breakdown over the last two weeks.</p>
+                    </div>
+                  </div>
+                </div>
+                <div className="table-wrap">
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>Date (UTC)</th>
+                        <th>Gross Usage</th>
+                        <th>Credits Applied</th>
+                        <th>Net Cost</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {report.dailyTrend
+                        .slice()
+                        .reverse()
+                        .map((day) => (
+                          <tr key={day.date}>
+                            <td className="mono">{day.date}</td>
+                            <td>{formatUsd(day.usageUsd)}</td>
+                            <td className="text-success">-{formatUsd(day.creditsAppliedUsd)}</td>
+                            <td>
+                              <strong>{formatUsd(day.netUsd)}</strong>
+                            </td>
+                          </tr>
+                        ))}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            )}
+
             {/* AWS Budgets if present */}
             {report.budgetsAvailable && report.budgets.length > 0 && (
               <section className="card">
@@ -377,7 +511,7 @@ export function BillingCreditsView({
                   <div>
                     <h3>Live Active Resources in {session.region}</h3>
                     <p className="muted">
-                      Real-time scan of resources currently running or provisioned in this region (useful even before Cost Explorer updates).
+                      Real-time scan of resources currently running or provisioned in this region.
                     </p>
                   </div>
                 </div>

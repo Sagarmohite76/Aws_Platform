@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import {
   Activity,
-  BookOpen,
+  AlertTriangle,
   Box,
   Check,
   Cloud,
@@ -18,6 +18,7 @@ import {
   Table2,
   UserCheck,
   Wallet,
+  Workflow,
   X,
 } from 'lucide-react';
 import { RegionDropdown } from './RegionDropdown';
@@ -29,8 +30,6 @@ interface DashboardShellProps {
   onSelectService: (id: ServiceId) => void;
   onChangeRegion: (region: string) => Promise<void>;
   onDisconnect: () => void;
-  showGuide: boolean;
-  onToggleGuide: () => void;
   children: ReactNode;
 }
 
@@ -39,6 +38,7 @@ interface NavItem {
   label: string;
   section: string;
   icon: ReactNode;
+  vaultOnly?: boolean;
 }
 
 const NAV_ITEMS: NavItem[] = [
@@ -53,6 +53,13 @@ const NAV_ITEMS: NavItem[] = [
     label: 'Credits & Billing',
     section: 'Workspace',
     icon: <Wallet size={17} />,
+  },
+  {
+    id: 'jenkins',
+    label: 'Jenkins Pipelines',
+    section: 'Workspace',
+    icon: <Workflow size={17} />,
+    vaultOnly: true,
   },
   {
     id: 's3',
@@ -116,16 +123,16 @@ export function DashboardShell({
   onSelectService,
   onChangeRegion,
   onDisconnect,
-  showGuide,
-  onToggleGuide,
   children,
 }: DashboardShellProps) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [switchingRegion, setSwitchingRegion] = useState(false);
   const [copiedId, setCopiedId] = useState(false);
 
-  const sections = Array.from(new Set(NAV_ITEMS.map((item) => item.section)));
-  const currentItem = NAV_ITEMS.find((n) => n.id === activeService);
+  const isVaultUser = Boolean(session.vaultId);
+  const visibleNavItems = NAV_ITEMS.filter((item) => !item.vaultOnly || isVaultUser);
+  const sections = Array.from(new Set(visibleNavItems.map((item) => item.section)));
+  const currentItem = visibleNavItems.find((n) => n.id === activeService);
 
   const arnResource = session.identity.arn.split(':').pop() || 'AWS Principal';
   const principalName = arnResource.includes('/')
@@ -194,7 +201,7 @@ export function DashboardShell({
           {sections.map((section) => (
             <div key={section} className="nav-section">
               <div className="nav-section-title">{section}</div>
-              {NAV_ITEMS.filter((item) => item.section === section).map((item) => (
+              {visibleNavItems.filter((item) => item.section === section).map((item) => (
                 <button
                   key={item.id}
                   type="button"
@@ -283,17 +290,6 @@ export function DashboardShell({
           </div>
 
           <div className="topbar-right">
-            {activeService !== 'overview' && (
-              <button
-                type="button"
-                className={`btn btn-sm ${showGuide ? 'btn-primary' : 'btn-secondary'}`}
-                onClick={onToggleGuide}
-              >
-                <BookOpen size={15} />
-                {showGuide ? 'Hide Student Guide' : 'Student Guide'}
-              </button>
-            )}
-
             <RegionDropdown
               value={session.region}
               disabled={switchingRegion}
@@ -303,7 +299,17 @@ export function DashboardShell({
           </div>
         </header>
 
-        <main className="console-content">{children}</main>
+        <main className="console-content">
+          {session.iamValid === false && (
+            <div className="alert alert-warning" style={{ marginBottom: '1rem' }}>
+              <AlertTriangle size={18} />
+              <span>
+                <strong>IAM Credentials Expired / Unverified:</strong> Live AWS API calls may fail ({session.iamWarning || 'STS verification failed'}), but your Vault session remains unlocked so you can access stored <strong>Jenkins Pipelines</strong> and <strong>EC2 Keys</strong>.
+              </span>
+            </div>
+          )}
+          {children}
+        </main>
       </div>
     </div>
   );

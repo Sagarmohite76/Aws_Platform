@@ -1,14 +1,20 @@
 import {
   CloudWatchLogsClient,
+  CreateLogGroupCommand,
+  DeleteLogGroupCommand,
+  DeleteRetentionPolicyCommand,
   DescribeLogGroupsCommand,
   DescribeLogStreamsCommand,
+  FilterLogEventsCommand,
   GetLogEventsCommand,
+  PutRetentionPolicyCommand,
 } from '@aws-sdk/client-cloudwatch-logs';
 import {
   IAMClient,
   ListAttachedUserPoliciesCommand,
   ListGroupsForUserCommand,
   ListRolesCommand,
+  ListUsersCommand,
 } from '@aws-sdk/client-iam';
 import { buildAwsClientConfig } from './awsClientFactory.js';
 import type { AwsCallerIdentity, AwsCredentialsInput } from '../types/aws.js';
@@ -20,9 +26,27 @@ export interface LogGroupSummary {
   creationTime?: string;
 }
 
+export interface LogStreamSummary {
+  logStreamName: string;
+  lastEventTimestamp?: string;
+}
+
 export interface LogEventEntry {
   timestamp: string;
   message: string;
+  logStreamName?: string;
+}
+
+export interface IamUserItem {
+  userName: string;
+  arn: string;
+  createDate?: string;
+}
+
+export interface IamRoleItem {
+  roleName: string;
+  arn: string;
+  createDate?: string;
 }
 
 export async function listLogGroups(
@@ -45,39 +69,112 @@ export async function listLogGroups(
   }));
 }
 
+export async function createLogGroup(
+  credentials: AwsCredentialsInput,
+  logGroupName: string,
+): Promise<void> {
+  const client = new CloudWatchLogsClient(buildAwsClientConfig(credentials));
+  await client.send(new CreateLogGroupCommand({ logGroupName }));
+}
+
+export async function deleteLogGroup(
+  credentials: AwsCredentialsInput,
+  logGroupName: string,
+): Promise<void> {
+  const client = new CloudWatchLogsClient(buildAwsClientConfig(credentials));
+  await client.send(new DeleteLogGroupCommand({ logGroupName }));
+}
+
+export async function setLogGroupRetention(
+  credentials: AwsCredentialsInput,
+  logGroupName: string,
+  retentionInDays: number | null,
+): Promise<void> {
+  const client = new CloudWatchLogsClient(buildAwsClientConfig(credentials));
+  if (retentionInDays === null) {
+    await client.send(new DeleteRetentionPolicyCommand({ logGroupName }));
+    return;
+  }
+  await client.send(
+    new PutRetentionPolicyCommand({
+      logGroupName,
+      retentionInDays,
+    }),
+  );
+}
+
 export async function getLatestLogEvents(
   credentials: AwsCredentialsInput,
   logGroupName: string,
-): Promise<{ streamName?: string; events: LogEventEntry[] }> {
+  requestedStreamName?: string,
+): Promise<{
+  streamName?: string;
+  streams: LogStreamSummary[];
+  events: LogEventEntry[];
+}> {
   const client = new CloudWatchLogsClient(buildAwsClientConfig(credentials));
   const streamsRes = await client.send(
     new DescribeLogStreamsCommand({
       logGroupName,
       orderBy: 'LastEventTime',
       descending: true,
-      limit: 1,
+      limit: 15,
     }),
   );
 
-  const latestStream = streamsRes.logStreams?.[0]?.logStreamName;
-  if (!latestStream) {
-    return { events: [] };
+  const streams: LogStreamSummary[] = (streamsRes.logStreams ?? [])
+    .filter((s) => Boolean(s.logStreamName))
+    .map((s) => ({
+      logStreamName: s.logStreamName as string,
+      lastEventTimestamp: s.lastEventTimestamp
+        ? new Date(s.lastEventTimestamp).toISOString()
+        : undefined,
+    }));
+
+  const targetStream = requestedStreamName || streams[0]?.logStreamName;
+  if (!targetStream) {
+    return { streams: [], events: [] };
   }
 
   const eventsRes = await client.send(
     new GetLogEventsCommand({
       logGroupName,
-      logStreamName: latestStream,
+      logStreamName: targetStream,
       limit: 100,
       startFromHead: false,
     }),
   );
 
   return {
-    streamName: latestStream,
+    streamName: targetStream,
+    streams,
     events: (eventsRes.events ?? []).map((e) => ({
       timestamp: e.timestamp ? new Date(e.timestamp).toISOString() : '',
       message: (e.message ?? '').trimEnd(),
+      logStreamName: targetStream,
+    })),
+  };
+}
+
+export async function filterLogEvents(
+  credentials: AwsCredentialsInput,
+  logGroupName: string,
+  filterPattern: string,
+): Promise<{ events: LogEventEntry[] }> {
+  const client = new CloudWatchLogsClient(buildAwsClientConfig(credentials));
+  const res = await client.send(
+    new FilterLogEventsCommand({
+      logGroupName,
+      filterPattern: filterPattern || undefined,
+      limit: 100,
+    }),
+  );
+
+  return {
+    events: (res.events ?? []).map((e) => ({
+      timestamp: e.timestamp ? new Date(e.timestamp).toISOString() : '',
+      message: (e.message ?? '').trimEnd(),
+      logStreamName: e.logStreamName,
     })),
   };
 }
@@ -95,6 +192,8 @@ export async function getIamSummary(
   let attachedPolicies: Array<{ policyName: string; policyArn: string }> = [];
   let groups: Array<{ groupName: string; arn: string }> = [];
   let rolesCount = 0;
+  let users: IamUserItem[] = [];
+  let roles: IamRoleItem[] = [];
 
   if (userName) {
     try {
@@ -123,8 +222,24 @@ export async function getIamSummary(
   }
 
   try {
+    const usersRes = await client.send(new ListUsersCommand({ MaxItems: 50 }));
+    users = (usersRes.Users ?? []).map((u) => ({
+      userName: u.UserName ?? '',
+      arn: u.Arn ?? '',
+      createDate: u.CreateDate?.toISOString(),
+    }));
+  } catch {
+    // Optional IAM read permission
+  }
+
+  try {
     const rolesRes = await client.send(new ListRolesCommand({ MaxItems: 50 }));
     rolesCount = rolesRes.Roles?.length ?? 0;
+    roles = (rolesRes.Roles ?? []).map((r) => ({
+      roleName: r.RoleName ?? '',
+      arn: r.Arn ?? '',
+      createDate: r.CreateDate?.toISOString(),
+    }));
   } catch {
     // Optional IAM read permission
   }
@@ -136,5 +251,7 @@ export async function getIamSummary(
     attachedPolicies,
     groups,
     rolesCount,
+    users,
+    roles,
   };
 }

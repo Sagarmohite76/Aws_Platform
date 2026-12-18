@@ -1,8 +1,12 @@
 import {
   CreateDBInstanceCommand,
+  CreateDBSnapshotCommand,
+  DeleteDBInstanceCommand,
   DescribeDBClustersCommand,
   DescribeDBInstancesCommand,
+  DescribeDBSnapshotsCommand,
   RDSClient,
+  RebootDBInstanceCommand,
   StartDBInstanceCommand,
   StopDBInstanceCommand,
 } from '@aws-sdk/client-rds';
@@ -26,6 +30,8 @@ export interface RdsInstanceSummary {
   publiclyAccessible: boolean;
   availabilityZone?: string;
   freeTierEligibleClass: boolean;
+  vpcSecurityGroupIds: string[];
+  parameterGroup?: string;
   connectionTemplate?: string;
 }
 
@@ -38,6 +44,16 @@ export interface RdsClusterSummary {
   readerEndpoint?: string;
   port?: number;
   databaseName?: string;
+}
+
+export interface RdsSnapshotSummary {
+  dbSnapshotIdentifier: string;
+  dbInstanceIdentifier: string;
+  engine: string;
+  status: string;
+  allocatedStorageGb: number;
+  snapshotType: string;
+  snapshotCreateTime?: string;
 }
 
 function buildConnectionTemplate(
@@ -67,13 +83,17 @@ function buildConnectionTemplate(
 export async function listRdsResources(credentials: AwsCredentialsInput): Promise<{
   instances: RdsInstanceSummary[];
   clusters: RdsClusterSummary[];
+  snapshots: RdsSnapshotSummary[];
 }> {
   const client = new RDSClient(buildAwsClientConfig(credentials));
 
-  const [instancesRes, clustersRes] = await Promise.all([
+  const [instancesRes, clustersRes, snapshotsRes] = await Promise.all([
     client.send(new DescribeDBInstancesCommand({ MaxRecords: 50 })),
     client.send(new DescribeDBClustersCommand({ MaxRecords: 50 })).catch(() => ({
       DBClusters: [],
+    })),
+    client.send(new DescribeDBSnapshotsCommand({ MaxRecords: 30 })).catch(() => ({
+      DBSnapshots: [],
     })),
   ]);
 
@@ -97,6 +117,10 @@ export async function listRdsResources(credentials: AwsCredentialsInput): Promis
       publiclyAccessible: Boolean(db.PubliclyAccessible),
       availabilityZone: db.AvailabilityZone,
       freeTierEligibleClass: cls === 'db.t3.micro' || cls === 'db.t4g.micro',
+      vpcSecurityGroupIds: (db.VpcSecurityGroups ?? [])
+        .map((sg) => sg.VpcSecurityGroupId ?? '')
+        .filter(Boolean),
+      parameterGroup: db.DBParameterGroups?.[0]?.DBParameterGroupName,
       connectionTemplate: buildConnectionTemplate(
         engine,
         db.MasterUsername,
@@ -118,13 +142,25 @@ export async function listRdsResources(credentials: AwsCredentialsInput): Promis
     databaseName: c.DatabaseName,
   }));
 
-  return { instances, clusters };
+  const snapshots: RdsSnapshotSummary[] = (snapshotsRes.DBSnapshots ?? []).map((s) => ({
+    dbSnapshotIdentifier: s.DBSnapshotIdentifier ?? 'unknown',
+    dbInstanceIdentifier: s.DBInstanceIdentifier ?? 'unknown',
+    engine: s.Engine ?? 'unknown',
+    status: s.Status ?? 'unknown',
+    allocatedStorageGb: s.AllocatedStorage ?? 0,
+    snapshotType: s.SnapshotType ?? 'manual',
+    snapshotCreateTime: s.SnapshotCreateTime
+      ? s.SnapshotCreateTime.toISOString()
+      : undefined,
+  }));
+
+  return { instances, clusters, snapshots };
 }
 
 export async function controlRdsInstance(
   credentials: AwsCredentialsInput,
   dbInstanceIdentifier: string,
-  action: 'start' | 'stop',
+  action: 'start' | 'stop' | 'reboot' | 'delete',
 ) {
   const client = new RDSClient(buildAwsClientConfig(credentials));
   if (action === 'start') {
@@ -136,6 +172,28 @@ export async function controlRdsInstance(
       status: res.DBInstance?.DBInstanceStatus ?? 'starting',
     };
   }
+  if (action === 'reboot') {
+    const res = await client.send(
+      new RebootDBInstanceCommand({ DBInstanceIdentifier: dbInstanceIdentifier }),
+    );
+    return {
+      dbInstanceIdentifier,
+      status: res.DBInstance?.DBInstanceStatus ?? 'rebooting',
+    };
+  }
+  if (action === 'delete') {
+    const res = await client.send(
+      new DeleteDBInstanceCommand({
+        DBInstanceIdentifier: dbInstanceIdentifier,
+        SkipFinalSnapshot: true,
+        DeleteAutomatedBackups: true,
+      }),
+    );
+    return {
+      dbInstanceIdentifier,
+      status: res.DBInstance?.DBInstanceStatus ?? 'deleting',
+    };
+  }
 
   const res = await client.send(
     new StopDBInstanceCommand({ DBInstanceIdentifier: dbInstanceIdentifier }),
@@ -143,6 +201,24 @@ export async function controlRdsInstance(
   return {
     dbInstanceIdentifier,
     status: res.DBInstance?.DBInstanceStatus ?? 'stopping',
+  };
+}
+
+export async function createRdsSnapshot(
+  credentials: AwsCredentialsInput,
+  dbInstanceIdentifier: string,
+  snapshotIdentifier: string,
+) {
+  const client = new RDSClient(buildAwsClientConfig(credentials));
+  const res = await client.send(
+    new CreateDBSnapshotCommand({
+      DBInstanceIdentifier: dbInstanceIdentifier,
+      DBSnapshotIdentifier: snapshotIdentifier,
+    }),
+  );
+  return {
+    dbSnapshotIdentifier: res.DBSnapshot?.DBSnapshotIdentifier ?? snapshotIdentifier,
+    status: res.DBSnapshot?.Status ?? 'creating',
   };
 }
 

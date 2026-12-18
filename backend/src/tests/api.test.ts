@@ -3,11 +3,20 @@ import { describe, it } from 'node:test';
 import { buildApp } from '../createApp.js';
 import {
   activateVerificationToken,
+  createActiveSession,
   createPendingVerification,
   getActiveSession,
   revokeSession,
   updateSessionRegion,
 } from '../services/sessionStore.js';
+import {
+  decryptPemForVault,
+  encryptPemForVault,
+} from '../services/ec2PemService.js';
+import {
+  decryptJenkinsPipelineScript,
+  encryptJenkinsPipelineScript,
+} from '../services/jenkinsPipelineService.js';
 import {
   decryptCredentialsWithPassword,
   encryptCredentialsWithPassword,
@@ -71,21 +80,62 @@ describe('AWS Student Console Backend API', () => {
 
   it('rejects unauthenticated access across all AWS service routes', async () => {
     const app = await buildApp({ logger: false });
-    const protectedEndpoints: Array<{ method: 'GET' | 'POST' | 'DELETE'; url: string }> = [
+    const protectedEndpoints: Array<{
+      method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+      url: string;
+    }> = [
       { method: 'GET', url: '/api/aws/overview' },
       { method: 'GET', url: '/api/s3/buckets' },
+      { method: 'DELETE', url: '/api/s3/buckets/test-bucket' },
+      { method: 'GET', url: '/api/s3/buckets/test-bucket/settings' },
+      { method: 'PATCH', url: '/api/s3/buckets/test-bucket/versioning' },
       { method: 'GET', url: '/api/s3/images?bucket=test-bucket' },
       { method: 'GET', url: '/api/lambda/functions' },
+      { method: 'POST', url: '/api/lambda/functions' },
+      { method: 'PATCH', url: '/api/lambda/functions/my-fn/config' },
+      { method: 'PUT', url: '/api/lambda/functions/my-fn/code' },
+      { method: 'DELETE', url: '/api/lambda/functions/my-fn' },
       { method: 'POST', url: '/api/lambda/functions/my-fn/invoke' },
       { method: 'GET', url: '/api/rds/resources' },
+      { method: 'POST', url: '/api/rds/instances/my-db/snapshots' },
       { method: 'GET', url: '/api/dynamodb/tables' },
+      { method: 'POST', url: '/api/dynamodb/tables/my-tbl/query' },
+      { method: 'DELETE', url: '/api/dynamodb/tables/my-tbl' },
       { method: 'GET', url: '/api/ec2/instances' },
+      { method: 'GET', url: '/api/ec2/metadata' },
+      { method: 'POST', url: '/api/ec2/instances' },
+      { method: 'POST', url: '/api/ec2/security-groups/sg-123/rules' },
+      { method: 'DELETE', url: '/api/ec2/security-groups/sg-123/rules' },
+      { method: 'POST', url: '/api/ec2/elastic-ips' },
+      { method: 'POST', url: '/api/ec2/elastic-ips/eipalloc-123/associate' },
+      { method: 'POST', url: '/api/ec2/elastic-ips/disassociate' },
+      { method: 'DELETE', url: '/api/ec2/elastic-ips/eipalloc-123' },
+      { method: 'GET', url: '/api/ec2/pem-keys' },
+      { method: 'POST', url: '/api/ec2/pem-keys' },
       { method: 'GET', url: '/api/ecr/repositories' },
+      { method: 'PATCH', url: '/api/ecr/repositories/my-repo/settings' },
+      { method: 'DELETE', url: '/api/ecr/repositories/my-repo/images?digest=sha256:abc' },
+      { method: 'GET', url: '/api/ecr/repositories/my-repo/scan-findings?digest=sha256:abc' },
       { method: 'GET', url: '/api/eks/clusters' },
+      { method: 'PATCH', url: '/api/eks/clusters/c1/nodegroups/ng1/scale' },
       { method: 'GET', url: '/api/billing/credits' },
+      { method: 'GET', url: '/api/jenkins/pipelines' },
+      { method: 'POST', url: '/api/jenkins/pipelines' },
       { method: 'GET', url: '/api/messaging/sqs/queues' },
+      { method: 'POST', url: '/api/messaging/sqs/queues' },
+      { method: 'DELETE', url: '/api/messaging/sqs/queues?queueUrl=https://sqs.us-east-1.amazonaws.com/1/q' },
+      { method: 'POST', url: '/api/messaging/sqs/purge' },
+      { method: 'POST', url: '/api/messaging/sqs/delete-message' },
       { method: 'GET', url: '/api/messaging/sns/topics' },
+      { method: 'POST', url: '/api/messaging/sns/topics' },
+      { method: 'DELETE', url: '/api/messaging/sns/topics?topicArn=arn:aws:sns:us-east-1:1:t' },
+      { method: 'GET', url: '/api/messaging/sns/subscriptions?topicArn=arn:aws:sns:us-east-1:1:t' },
+      { method: 'POST', url: '/api/messaging/sns/subscribe' },
       { method: 'GET', url: '/api/logs/groups' },
+      { method: 'POST', url: '/api/logs/groups' },
+      { method: 'DELETE', url: '/api/logs/groups?groupName=/aws/test' },
+      { method: 'PUT', url: '/api/logs/retention' },
+      { method: 'GET', url: '/api/logs/filter?groupName=/aws/test' },
       { method: 'GET', url: '/api/iam/summary' },
     ];
 
@@ -227,6 +277,96 @@ describe('AWS Student Console Backend API', () => {
       payload: { password: 'only-password-no-profile' },
     });
     assert.ok(badLogin.statusCode === 400 || badLogin.statusCode === 503);
+
+    await app.close();
+  });
+
+  it('rejects temporary sessions from EC2 PEM vault storage and encrypts PEMs per vault', async () => {
+    const app = await buildApp({ logger: false });
+    const tempSession = createActiveSession(
+      {
+        accessKeyId: 'AKIAIOSFODNN7EXAMPLE',
+        secretAccessKey: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
+        region: 'us-east-1',
+        forcePathStyle: false,
+      },
+      {
+        accountId: '123456789012',
+        arn: 'arn:aws:iam::123456789012:user/TempUser',
+        userId: 'AIDAEXAMPLE',
+      },
+    );
+    assert.equal(tempSession.vaultId, undefined);
+
+    const getRes = await app.inject({
+      method: 'GET',
+      url: '/api/ec2/pem-keys',
+      headers: { 'x-aws-session': tempSession.sessionId },
+    });
+    assert.equal(getRes.statusCode, 403);
+    assert.equal(getRes.json().error, 'VaultSessionRequired');
+
+    const postRes = await app.inject({
+      method: 'POST',
+      url: '/api/ec2/pem-keys',
+      headers: { 'x-aws-session': tempSession.sessionId },
+      payload: {
+        scopeType: 'instance_id',
+        scopeValue: 'i-123456',
+        fileName: 'lab.pem',
+        pemContent: '-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----',
+      },
+    });
+    assert.equal(postRes.statusCode, 403);
+    assert.equal(postRes.json().error, 'VaultSessionRequired');
+
+    // Vault PEM encryption & vault-binding check
+    const samplePem = '-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----';
+    const vaultA = '11111111-1111-4111-8111-111111111111';
+    const vaultB = '22222222-2222-4222-8222-222222222222';
+    const cipher = encryptPemForVault(samplePem, vaultA);
+    assert.ok(cipher.startsWith('v1.'));
+    assert.equal(cipher.includes('BEGIN RSA PRIVATE KEY'), false);
+    assert.equal(decryptPemForVault(cipher, vaultA), samplePem);
+    assert.equal(decryptPemForVault(cipher, vaultB), null);
+
+    // Vault-only Jenkins pipelines gate + encryption + expired IAM session metadata
+    const jenkinsTempRes = await app.inject({
+      method: 'GET',
+      url: '/api/jenkins/pipelines',
+      headers: { 'x-aws-session': tempSession.sessionId },
+    });
+    assert.equal(jenkinsTempRes.statusCode, 403);
+    assert.equal(jenkinsTempRes.json().error, 'VaultSessionRequired');
+
+    const jenkinsScript = 'pipeline { agent any stages { stage("Build") { steps { sh "npm test" } } } }';
+    const jenkinsCipher = encryptJenkinsPipelineScript(jenkinsScript, vaultA);
+    assert.ok(jenkinsCipher.startsWith('v1.'));
+    assert.equal(jenkinsCipher.includes('pipeline'), false);
+    assert.equal(decryptJenkinsPipelineScript(jenkinsCipher, vaultA), jenkinsScript);
+    assert.equal(decryptJenkinsPipelineScript(jenkinsCipher, vaultB), null);
+
+    const expiredIamVaultSession = createActiveSession(
+      {
+        accessKeyId: 'AKIAIOSFODNN7EXAMPLE',
+        secretAccessKey: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
+        region: 'us-east-1',
+        forcePathStyle: false,
+      },
+      {
+        accountId: '123456789012',
+        arn: 'arn:aws:iam::123456789012:user/VaultUser',
+        userId: 'VaultCached',
+      },
+      vaultA,
+      { iamValid: false, iamWarning: 'InvalidClientTokenId: security token expired' },
+    );
+    assert.equal(expiredIamVaultSession.vaultId, vaultA);
+    assert.equal(expiredIamVaultSession.iamValid, false);
+    const switchedExpired = updateSessionRegion(expiredIamVaultSession.sessionId, 'ap-south-1');
+    assert.ok(switchedExpired);
+    assert.equal(switchedExpired.vaultId, vaultA);
+    assert.equal(switchedExpired.iamValid, false);
 
     await app.close();
   });

@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { STSClient, GetCallerIdentityCommand } from '@aws-sdk/client-sts';
-import { buildAwsClientConfig } from './awsClientFactory.js';
+import { buildAwsClientConfig, formatAwsError } from './awsClientFactory.js';
 import { ensureVaultTable, getDbPool } from './db.js';
 import type { AwsCallerIdentity, AwsCredentialsInput } from '../types/aws.js';
 
@@ -163,6 +163,8 @@ export async function unlockVaultAndVerify(params: {
   credentials: AwsCredentialsInput;
   identity: AwsCallerIdentity;
   vault: VaultPublicMetadata;
+  iamValid: boolean;
+  iamWarning?: string;
 }> {
   await ensureVaultTable();
   const db = getDbPool();
@@ -208,14 +210,27 @@ export async function unlockVaultAndVerify(params: {
     throw new Error('Failed to decrypt stored AWS credentials.');
   }
 
-  // Re-verify stored IAM keys live against AWS STS
-  const sts = new STSClient(buildAwsClientConfig(credentials));
-  const caller = await sts.send(new GetCallerIdentityCommand({}));
-  const identity: AwsCallerIdentity = {
-    accountId: caller.Account ?? matchedRow.account_id,
-    arn: caller.Arn ?? matchedRow.arn,
-    userId: caller.UserId ?? 'Unknown',
+  // Re-verify stored IAM keys live against AWS STS, but allow Vault access even if IAM keys expired
+  let iamValid = true;
+  let iamWarning: string | undefined;
+  let identity: AwsCallerIdentity = {
+    accountId: matchedRow.account_id,
+    arn: matchedRow.arn,
+    userId: 'VaultCached',
   };
+
+  try {
+    const sts = new STSClient(buildAwsClientConfig(credentials));
+    const caller = await sts.send(new GetCallerIdentityCommand({}));
+    identity = {
+      accountId: caller.Account ?? matchedRow.account_id,
+      arn: caller.Arn ?? matchedRow.arn,
+      userId: caller.UserId ?? 'Unknown',
+    };
+  } catch (err) {
+    iamValid = false;
+    iamWarning = formatAwsError(err, 'AWS STS').message;
+  }
 
   const updateRes = await db.query<{ last_used_at: Date }>(
     `UPDATE aws_credential_vaults SET last_used_at = NOW(), arn = $2 WHERE id = $1 RETURNING last_used_at`,
@@ -225,6 +240,8 @@ export async function unlockVaultAndVerify(params: {
   return {
     credentials,
     identity,
+    iamValid,
+    iamWarning,
     vault: {
       vaultId: matchedRow.id,
       profileName: matchedRow.profile_name,
