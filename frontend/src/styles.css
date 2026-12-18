@@ -2375,3 +2375,199 @@ textarea.json-editor:focus {
   font-size: 0.78rem;
   color: var(--text-muted);
 }
+
+/* EC2 Table & Action Buttons */
+.ec2-title-row {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+}
+
+.ec2-table-card {
+  padding: 0.35rem 1.1rem;
+}
+
+.ec2-table th {
+  padding: 0.85rem 0.75rem;
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+
+.ec2-table td {
+  padding: 0.85rem 0.75rem;
+  vertical-align: middle;
+}
+
+.ec2-table tbody tr {
+  transition: background-color 0.12s ease;
+}
+
+.ec2-table tbody tr:hover {
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.ec2-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.ec2-name {
+  font-size: 0.94rem;
+  font-weight: 650;
+  color: var(--text);
+  line-height: 1.3;
+}
+
+.ec2-id {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.ec2-type-pill {
+  display: inline-block;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: #cbd5e1;
+  background: var(--bg-soft);
+  border: 1px solid var(--border-strong);
+  padding: 0.22rem 0.6rem;
+  border-radius: 6px;
+  white-space: nowrap;
+}
+
+.ec2-state-badge {
+  gap: 0.4rem;
+  font-size: 0.76rem;
+  padding: 0.24rem 0.65rem;
+  text-transform: capitalize;
+  white-space: nowrap;
+}
+
+.state-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+.ip-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  padding: 0.24rem 0.45rem;
+  margin-left: -0.45rem;
+  color: #e2e8f0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.82rem;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.ip-copy-btn svg {
+  color: var(--text-muted);
+  opacity: 0.65;
+  transition: opacity 0.14s ease;
+}
+
+.ip-copy-btn:hover {
+  background: var(--bg-soft);
+  border-color: var(--border-strong);
+}
+
+.ip-copy-btn:hover svg {
+  opacity: 1;
+}
+
+.ec2-az {
+  font-size: 0.84rem;
+  color: #cbd5e1;
+  white-space: nowrap;
+}
+
+.col-actions {
+  text-align: right !important;
+}
+
+.ec2-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  white-space: nowrap;
+}
+
+.ec2-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  height: 32px;
+  min-width: 84px;
+  padding: 0 0.78rem;
+  border-radius: 7px;
+  font-size: 0.81rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.1s ease;
+}
+
+.ec2-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.ec2-btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.ec2-btn.start {
+  background: rgba(16, 185, 129, 0.15);
+  border: 1px solid rgba(16, 185, 129, 0.45);
+  color: #6ee7b7;
+}
+
+.ec2-btn.start:hover:not(:disabled) {
+  background: #10b981;
+  border-color: #10b981;
+  color: #052e16;
+}
+
+.ec2-btn.reboot {
+  background: rgba(59, 130, 246, 0.14);
+  border: 1px solid rgba(59, 130, 246, 0.38);
+  color: #93c5fd;
+}
+
+.ec2-btn.reboot:hover:not(:disabled) {
+  background: #3b82f6;
+  border-color: #3b82f6;
+  color: #ffffff;
+}
+
+.ec2-btn.stop {
+  background: rgba(239, 68, 68, 0.14);
+  border: 1px solid rgba(239, 68, 68, 0.42);
+  color: #fca5a5;
+}
+
+.ec2-btn.stop:hover:not(:disabled) {
+  background: #ef4444;
+  border-color: #ef4444;
+  color: #ffffff;
+}
+
+.ec2-transitioning {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.78rem;
+  color: #fcd34d;
+  padding: 0.25rem 0.55rem;
+}

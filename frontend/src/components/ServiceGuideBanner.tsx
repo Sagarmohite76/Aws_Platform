@@ -4,7 +4,7 @@ import { SERVICE_GUIDES } from '../data/learningGuides';
 import type { ServiceId } from '../types/aws';
 
 interface ServiceGuideBannerProps {
-  serviceId: Exclude<ServiceId, 'overview' | 'labs'>;
+  serviceId: Exclude<ServiceId, 'overview'>;
 }
 
 type GuideTab = 'concepts' | 'iam' | 'cli';

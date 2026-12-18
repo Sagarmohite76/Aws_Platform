@@ -37,8 +37,8 @@ export function MessagingView({ session, onSessionExpired }: MessagingViewProps)
 
   const [sqsBody, setSqsBody] = useState('{"event":"student_order_created","orderId":42}');
   const [receivedMessages, setReceivedMessages] = useState<SqsMessageItem[]>([]);
-  const [snsSubject, setSnsSubject] = useState('AWS Student Lab Alert');
-  const [snsMessage, setSnsMessage] = useState('Hello from AWS Student Cloud Studio!');
+  const [snsSubject, setSnsSubject] = useState('AWS Platform Alert');
+  const [snsMessage, setSnsMessage] = useState('Hello from AWS Platform!');
   const [busy, setBusy] = useState(false);
 
   const [error, setError] = useState<string | null>(null);

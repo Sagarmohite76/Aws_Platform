@@ -98,7 +98,7 @@ export function DynamoDbView({ session, onSessionExpired }: DynamoDbViewProps) {
       const rangeKey = selected.keySchema.find((k) => k.keyType === 'RANGE')?.attributeName;
       const sample: Record<string, string> = { [hashKey]: 'item-101' };
       if (rangeKey) sample[rangeKey] = 'sort-01';
-      sample.note = 'Created from AWS Student Studio';
+      sample.note = 'Created from AWS Platform';
       setItemJson(JSON.stringify(sample, null, 2));
     } else {
       setItems([]);

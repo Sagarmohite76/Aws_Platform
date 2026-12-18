@@ -14,7 +14,6 @@ import { Ec2View } from './components/views/Ec2View';
 import { EcrView } from './components/views/EcrView';
 import { EksView } from './components/views/EksView';
 import { LambdaView } from './components/views/LambdaView';
-import { LearningLabsView } from './components/views/LearningLabsView';
 import { LogsIamView } from './components/views/LogsIamView';
 import { MessagingView } from './components/views/MessagingView';
 import { OverviewView } from './components/views/OverviewView';
@@ -87,7 +86,7 @@ export function App() {
       <div className="restoring-screen">
         <div className="card restoring-card">
           <Loader2 size={28} className="spin" />
-          <span>Restoring AWS Student Studio session...</span>
+          <span>Restoring AWS Platform session...</span>
         </div>
       </div>
     );
@@ -107,7 +106,7 @@ export function App() {
       showGuide={showGuide}
       onToggleGuide={() => setShowGuide((v) => !v)}
     >
-      {showGuide && activeService !== 'overview' && activeService !== 'labs' && (
+      {showGuide && activeService !== 'overview' && (
         <div className="guide-wrap">
           <ServiceGuideBanner serviceId={activeService} />
         </div>
@@ -180,9 +179,6 @@ export function App() {
           session={session}
           onSessionExpired={handleSessionExpired}
         />
-      )}
-      {activeService === 'labs' && (
-        <LearningLabsView onNavigate={setActiveService} />
       )}
     </DashboardShell>
   );

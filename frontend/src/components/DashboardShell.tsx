@@ -8,7 +8,6 @@ import {
   Copy,
   Database,
   FunctionSquare,
-  GraduationCap,
   HardDrive,
   Layers,
   LayoutDashboard,
@@ -54,12 +53,6 @@ const NAV_ITEMS: NavItem[] = [
     label: 'Credits & Billing',
     section: 'Workspace',
     icon: <Wallet size={17} />,
-  },
-  {
-    id: 'labs',
-    label: 'Student Learning Labs',
-    section: 'Workspace',
-    icon: <GraduationCap size={17} />,
   },
   {
     id: 's3',
@@ -184,7 +177,7 @@ export function DashboardShell({
             <Cloud size={18} />
           </div>
           <div>
-            <strong>AWS Student Studio</strong>
+            <strong>AWS Platform</strong>
             <span className="muted-xs">Account {session.identity.accountId}</span>
           </div>
           <button
@@ -280,7 +273,7 @@ export function DashboardShell({
             <div className="topbar-title-group">
               <h2>{currentItem?.label ?? 'AWS Console'}</h2>
               <div className="topbar-sub">
-                <span className="muted-xs">AWS Student Console</span>
+                <span className="muted-xs">AWS Platform</span>
                 <span className="muted-xs">•</span>
                 <span className="principal-chip truncate" title={session.identity.arn}>
                   {currentItem?.section ?? 'Workspace'}
@@ -290,7 +283,7 @@ export function DashboardShell({
           </div>
 
           <div className="topbar-right">
-            {activeService !== 'overview' && activeService !== 'labs' && (
+            {activeService !== 'overview' && (
               <button
                 type="button"
                 className={`btn btn-sm ${showGuide ? 'btn-primary' : 'btn-secondary'}`}

@@ -1,9 +1,12 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Check,
+  Copy,
   Loader2,
   Play,
   RefreshCw,
   RotateCw,
+  Search,
   Server,
   Square,
   X,
@@ -20,7 +23,12 @@ interface Ec2ViewProps {
 export function Ec2View({ session, onSessionExpired }: Ec2ViewProps) {
   const [instances, setInstances] = useState<Ec2InstanceSummary[]>([]);
   const [loading, setLoading] = useState(true);
-  const [busyId, setBusyId] = useState<string | null>(null);
+  const [busyAction, setBusyAction] = useState<{
+    id: string;
+    action: 'start' | 'stop' | 'reboot';
+  } | null>(null);
+  const [copiedIp, setCopiedIp] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
@@ -46,7 +54,7 @@ export function Ec2View({ session, onSessionExpired }: Ec2ViewProps) {
   }, [loadEc2, session.region]);
 
   async function handleAction(id: string, action: 'start' | 'stop' | 'reboot') {
-    setBusyId(id);
+    setBusyAction({ id, action });
     setError(null);
     setSuccessMsg(null);
     try {
@@ -60,28 +68,81 @@ export function Ec2View({ session, onSessionExpired }: Ec2ViewProps) {
       }
       setError(err instanceof Error ? err.message : `Failed to ${action} EC2 instance.`);
     } finally {
-      setBusyId(null);
+      setBusyAction(null);
     }
   }
+
+  async function copyValue(value: string, key: string) {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedIp(key);
+      setTimeout(() => setCopiedIp((c) => (c === key ? null : c)), 1600);
+    } catch {
+      // ignore clipboard errors
+    }
+  }
+
+  const runningCount = useMemo(
+    () => instances.filter((i) => i.state === 'running').length,
+    [instances],
+  );
+  const stoppedCount = useMemo(
+    () => instances.filter((i) => i.state === 'stopped').length,
+    [instances],
+  );
+
+  const filteredInstances = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return instances;
+    return instances.filter(
+      (i) =>
+        i.name.toLowerCase().includes(q) ||
+        i.instanceId.toLowerCase().includes(q) ||
+        (i.publicIpAddress ?? '').includes(q) ||
+        (i.privateIpAddress ?? '').includes(q),
+    );
+  }, [instances, searchQuery]);
 
   return (
     <div className="view-stack">
       <section className="card toolbar-card">
         <div>
-          <h3>Amazon EC2 Instances ({instances.length})</h3>
+          <div className="ec2-title-row">
+            <h3>Amazon EC2 Instances ({instances.length})</h3>
+            {instances.length > 0 && (
+              <div className="badge-group">
+                <span className="badge badge-accessible">{runningCount} running</span>
+                <span className="badge badge-denied">{stoppedCount} stopped</span>
+              </div>
+            )}
+          </div>
           <p className="muted">
             Monitor running virtual machines and stop idle lab instances to save AWS credits.
           </p>
         </div>
-        <button
-          type="button"
-          className="btn btn-secondary btn-sm"
-          onClick={loadEc2}
-          disabled={loading}
-        >
-          <RefreshCw size={14} className={loading ? 'spin' : ''} />
-          Refresh
-        </button>
+
+        <div className="toolbar-right">
+          {instances.length > 0 && (
+            <div className="search-box">
+              <Search size={14} />
+              <input
+                type="text"
+                placeholder="Filter name, ID, IP..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+              />
+            </div>
+          )}
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={loadEc2}
+            disabled={loading}
+          >
+            <RefreshCw size={14} className={loading ? 'spin' : ''} />
+            Refresh
+          </button>
+        </div>
       </section>
 
       {successMsg && (
@@ -111,9 +172,9 @@ export function Ec2View({ session, onSessionExpired }: Ec2ViewProps) {
           <p>No EC2 instances found in {session.region}.</p>
         </div>
       ) : (
-        <section className="card">
+        <section className="card ec2-table-card">
           <div className="table-wrap">
-            <table className="data-table">
+            <table className="data-table ec2-table">
               <thead>
                 <tr>
                   <th>Name / ID</th>
@@ -122,71 +183,139 @@ export function Ec2View({ session, onSessionExpired }: Ec2ViewProps) {
                   <th>Public IP</th>
                   <th>Private IP</th>
                   <th>AZ</th>
-                  <th>Actions</th>
+                  <th className="col-actions">Actions</th>
                 </tr>
               </thead>
               <tbody>
-                {instances.map((inst) => (
-                  <tr key={inst.instanceId}>
-                    <td>
-                      <strong>{inst.name}</strong>
-                      <div className="muted-xs mono">{inst.instanceId}</div>
-                    </td>
-                    <td>
-                      <span className="tag">{inst.instanceType}</span>
-                    </td>
-                    <td>
-                      <span
-                        className={`badge ${
-                          inst.state === 'running'
-                            ? 'badge-accessible'
-                            : inst.state === 'stopped'
-                              ? 'badge-denied'
-                              : 'badge-warning'
-                        }`}
-                      >
-                        {inst.state}
-                      </span>
-                    </td>
-                    <td className="mono">{inst.publicIpAddress || '-'}</td>
-                    <td className="mono">{inst.privateIpAddress || '-'}</td>
-                    <td>{inst.availabilityZone || '-'}</td>
-                    <td>
-                      <div className="table-actions">
-                        {inst.state === 'stopped' && (
+                {filteredInstances.map((inst) => {
+                  const isBusy = busyAction?.id === inst.instanceId;
+                  const stateClass =
+                    inst.state === 'running'
+                      ? 'badge-accessible'
+                      : inst.state === 'stopped'
+                        ? 'badge-denied'
+                        : 'badge-warning';
+
+                  return (
+                    <tr key={inst.instanceId}>
+                      <td>
+                        <div className="ec2-name">{inst.name}</div>
+                        <div className="ec2-id mono">{inst.instanceId}</div>
+                      </td>
+                      <td>
+                        <span className="ec2-type-pill">{inst.instanceType}</span>
+                      </td>
+                      <td>
+                        <span className={`badge ec2-state-badge ${stateClass}`}>
+                          <span className="state-dot" />
+                          {inst.state}
+                        </span>
+                      </td>
+                      <td>
+                        {inst.publicIpAddress ? (
                           <button
                             type="button"
-                            className="btn-chip"
-                            disabled={busyId === inst.instanceId}
-                            onClick={() => handleAction(inst.instanceId, 'start')}
+                            className="ip-copy-btn"
+                            onClick={() =>
+                              copyValue(inst.publicIpAddress!, `pub:${inst.instanceId}`)
+                            }
+                            title="Click to copy Public IP"
                           >
-                            <Play size={13} /> Start
+                            <span>{inst.publicIpAddress}</span>
+                            {copiedIp === `pub:${inst.instanceId}` ? (
+                              <Check size={12} className="text-success" />
+                            ) : (
+                              <Copy size={12} />
+                            )}
                           </button>
+                        ) : (
+                          <span className="muted-xs">—</span>
                         )}
-                        {inst.state === 'running' && (
-                          <>
+                      </td>
+                      <td>
+                        {inst.privateIpAddress ? (
+                          <button
+                            type="button"
+                            className="ip-copy-btn"
+                            onClick={() =>
+                              copyValue(inst.privateIpAddress!, `priv:${inst.instanceId}`)
+                            }
+                            title="Click to copy Private IP"
+                          >
+                            <span>{inst.privateIpAddress}</span>
+                            {copiedIp === `priv:${inst.instanceId}` ? (
+                              <Check size={12} className="text-success" />
+                            ) : (
+                              <Copy size={12} />
+                            )}
+                          </button>
+                        ) : (
+                          <span className="muted-xs">—</span>
+                        )}
+                      </td>
+                      <td>
+                        <span className="ec2-az">{inst.availabilityZone || '—'}</span>
+                      </td>
+                      <td className="col-actions">
+                        <div className="ec2-actions">
+                          {inst.state === 'stopped' && (
                             <button
                               type="button"
-                              className="btn-chip"
-                              disabled={busyId === inst.instanceId}
-                              onClick={() => handleAction(inst.instanceId, 'reboot')}
+                              className="ec2-btn start"
+                              disabled={isBusy}
+                              onClick={() => handleAction(inst.instanceId, 'start')}
                             >
-                              <RotateCw size={13} /> Reboot
+                              {isBusy && busyAction?.action === 'start' ? (
+                                <Loader2 size={14} className="spin" />
+                              ) : (
+                                <Play size={13} />
+                              )}
+                              <span>Start</span>
                             </button>
-                            <button
-                              type="button"
-                              className="btn-chip danger"
-                              disabled={busyId === inst.instanceId}
-                              onClick={() => handleAction(inst.instanceId, 'stop')}
-                            >
-                              <Square size={13} /> Stop
-                            </button>
-                          </>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                          )}
+
+                          {inst.state === 'running' && (
+                            <>
+                              <button
+                                type="button"
+                                className="ec2-btn reboot"
+                                disabled={isBusy}
+                                onClick={() => handleAction(inst.instanceId, 'reboot')}
+                              >
+                                {isBusy && busyAction?.action === 'reboot' ? (
+                                  <Loader2 size={14} className="spin" />
+                                ) : (
+                                  <RotateCw size={13} />
+                                )}
+                                <span>Reboot</span>
+                              </button>
+                              <button
+                                type="button"
+                                className="ec2-btn stop"
+                                disabled={isBusy}
+                                onClick={() => handleAction(inst.instanceId, 'stop')}
+                              >
+                                {isBusy && busyAction?.action === 'stop' ? (
+                                  <Loader2 size={14} className="spin" />
+                                ) : (
+                                  <Square size={12} />
+                                )}
+                                <span>Stop</span>
+                              </button>
+                            </>
+                          )}
+
+                          {inst.state !== 'running' && inst.state !== 'stopped' && (
+                            <span className="ec2-transitioning">
+                              <Loader2 size={13} className="spin" />
+                              <span>{inst.state}</span>
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

@@ -9,8 +9,7 @@ export type ServiceId =
   | 'ecr'
   | 'eks'
   | 'messaging'
-  | 'logs-iam'
-  | 'labs';
+  | 'logs-iam';
 
 export interface AwsCredentialsForm {
   accessKeyId: string;

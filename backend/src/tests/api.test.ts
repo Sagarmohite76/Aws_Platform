@@ -165,7 +165,7 @@ describe('AWS Student Console Backend API', () => {
     const specRes = await app.inject({ method: 'GET', url: '/docs/json' });
     assert.equal(specRes.statusCode, 200);
     const spec = specRes.json();
-    assert.equal(spec.info.title, 'AWS Student Studio API');
+    assert.equal(spec.info.title, 'AWS Platform API');
     assert.ok(spec.paths['/api/health']);
     assert.ok(spec.paths['/api/aws/verify']);
     assert.ok(spec.paths['/api/ecr/repositories']);

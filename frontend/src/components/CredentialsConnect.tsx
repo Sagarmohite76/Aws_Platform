@@ -292,7 +292,7 @@ export function CredentialsConnect({ onConnected }: CredentialsConnectProps) {
       <div className="connect-hero">
         <div className="hero-badge">
           <Cloud size={16} />
-          <span>AWS Student Cloud Studio</span>
+          <span>AWS Platform</span>
         </div>
         <h1>Sign in to AWS Cloud Console</h1>
         <p>

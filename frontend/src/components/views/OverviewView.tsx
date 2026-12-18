@@ -123,9 +123,9 @@ export function OverviewView({
           <button
             type="button"
             className="btn btn-primary"
-            onClick={() => onNavigate('labs')}
+            onClick={() => onNavigate('billing')}
           >
-            Open Student Labs
+            Credits & Billing
             <ArrowRight size={15} />
           </button>
         </div>

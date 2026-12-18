@@ -1,4 +1,4 @@
-# AWS Student Studio — Multi-Service Cloud Console & Learning Lab
+# AWS Platform — Multi-Service Cloud Console
 
 A production-ready full-stack web application built with **Node.js + TypeScript + Fastify** and **React + TypeScript + Vite** designed for students learning AWS services hands-on.
 

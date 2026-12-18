@@ -11,7 +11,7 @@ export interface ServiceLearningGuide {
   labSteps: string[];
 }
 
-export const SERVICE_GUIDES: Record<Exclude<ServiceId, 'overview' | 'labs'>, ServiceLearningGuide> = {
+export const SERVICE_GUIDES: Record<Exclude<ServiceId, 'overview'>, ServiceLearningGuide> = {
   s3: {
     id: 's3',
     title: 'Amazon S3 (Simple Storage Service)',

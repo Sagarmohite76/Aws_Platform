@@ -75,7 +75,7 @@ export async function configureApp(app: FastifyInstance): Promise<FastifyInstanc
     openapi: {
       openapi: '3.0.3',
       info: {
-        title: 'AWS Student Studio API',
+        title: 'AWS Platform API',
         description:
           'Fastify + TypeScript API for verifying AWS credentials and managing S3, Lambda, RDS, DynamoDB, EC2, ECR, EKS, SQS, SNS, CloudWatch Logs, IAM, and Billing/Credits.',
         version: '2.0.0',
