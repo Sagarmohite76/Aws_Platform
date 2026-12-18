@@ -595,7 +595,7 @@ export function Ec2View({ session, onSessionExpired }: Ec2ViewProps) {
             className="btn btn-primary btn-sm"
             onClick={() => setShowLaunchModal(true)}
           >
-            <Plus size={14} /> Launch Lab EC2
+            <Plus size={14} /> Launch EC2
           </button>
         </div>
       </section>
@@ -630,7 +630,7 @@ export function Ec2View({ session, onSessionExpired }: Ec2ViewProps) {
             className="btn btn-primary btn-sm"
             onClick={() => setShowLaunchModal(true)}
           >
-            <Plus size={14} /> Launch Free-Tier EC2 Instance
+            <Plus size={14} /> Launch EC2
           </button>
         </div>
       ) : (
@@ -639,12 +639,12 @@ export function Ec2View({ session, onSessionExpired }: Ec2ViewProps) {
             <table className="data-table ec2-table">
               <thead>
                 <tr>
-                  <th>Name / Details</th>
+                  <th>Name / ID</th>
                   <th>Type</th>
                   <th>State</th>
-                  <th>Public IP / SSH</th>
+                  <th>Public IP</th>
                   <th>Private IP</th>
-                  <th>Security & EBS</th>
+                  <th>AZ</th>
                   <th className="col-actions">Actions</th>
                 </tr>
               </thead>
@@ -683,9 +683,7 @@ export function Ec2View({ session, onSessionExpired }: Ec2ViewProps) {
                     <tr key={inst.instanceId}>
                       <td>
                         <div className="ec2-name">{inst.name}</div>
-                        <div className="ec2-id mono">
-                          {inst.instanceId} • {inst.availabilityZone || '—'}
-                        </div>
+                        <div className="ec2-id mono">{inst.instanceId}</div>
                       </td>
                       <td>
                         <span className="ec2-type-pill">{inst.instanceType}</span>
@@ -698,7 +696,7 @@ export function Ec2View({ session, onSessionExpired }: Ec2ViewProps) {
                       </td>
                       <td>
                         {inst.publicIpAddress ? (
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                             <button
                               type="button"
                               className="ip-copy-btn"
@@ -734,11 +732,6 @@ export function Ec2View({ session, onSessionExpired }: Ec2ViewProps) {
                                 )}
                               </button>
                             )}
-                            {elasticIps.some((eip) => eip.instanceId === inst.instanceId) && (
-                              <span className="tag" title="Static Elastic IP attached">
-                                EIP
-                              </span>
-                            )}
                           </div>
                         ) : (
                           <span className="muted-xs">—</span>
@@ -766,15 +759,7 @@ export function Ec2View({ session, onSessionExpired }: Ec2ViewProps) {
                         )}
                       </td>
                       <td>
-                        <div className="ec2-sec-line">
-                          {inst.keyName ? `Key: ${inst.keyName}` : 'No KeyPair'}
-                        </div>
-                        <div className="ec2-sec-sub mono">
-                          {inst.securityGroups.map((sg) => sg.groupName).join(', ') || 'Default SG'}
-                          {inst.ebsVolumeIds.length > 0
-                            ? ` • ${inst.ebsVolumeIds.length} EBS`
-                            : ''}
-                        </div>
+                        <span className="ec2-az">{inst.availabilityZone || '—'}</span>
                       </td>
                       <td className="col-actions">
                         <div className="ec2-actions">
@@ -1247,7 +1232,7 @@ export function Ec2View({ session, onSessionExpired }: Ec2ViewProps) {
           <div className="modal-card modal-sm" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
               <div>
-                <h3>Launch Lab EC2 Instance</h3>
+                <h3>Launch EC2 Instance</h3>
                 <p className="muted">Uses latest Amazon Linux 2023 AMI in {session.region}.</p>
               </div>
               <button
