@@ -69,14 +69,22 @@ import {
 } from '../services/observabilityService.js';
 import {
   createEcrRepository,
+  createEksCluster,
+  createEksNodegroup,
   deleteEcrImage,
   deleteEcrRepository,
+  deleteEksCluster,
+  deleteEksNodegroup,
   getEcrImageScanFindings,
+  getEksCreationMetadata,
+  installEksAddon,
   listEcrImages,
   listEcrRepositories,
   listEksClusters,
+  removeEksAddon,
   scaleEksNodegroup,
   updateEcrRepositorySettings,
+  updateEksClusterConfig,
 } from '../services/containersService.js';
 import { getCreditsAndBillingReport } from '../services/billingService.js';
 import {
@@ -1627,6 +1635,18 @@ export async function servicesRoutes(app: FastifyInstance): Promise<void> {
   );
 
   // ---- Amazon EKS ----
+  app.get('/api/eks/metadata', async (request, reply) => {
+    const session = requireAwsSession(request, reply);
+    if (!session) return;
+
+    try {
+      const metadata = await getEksCreationMetadata(session.credentials);
+      return reply.code(200).send(metadata);
+    } catch (err) {
+      return sendAwsError(reply, err, 'eks:GetMetadata');
+    }
+  });
+
   app.get('/api/eks/clusters', async (request, reply) => {
     const session = requireAwsSession(request, reply);
     if (!session) return;
@@ -1638,6 +1658,148 @@ export async function servicesRoutes(app: FastifyInstance): Promise<void> {
       return sendAwsError(reply, err, 'eks:ListClusters');
     }
   });
+
+  app.post('/api/eks/clusters', async (request, reply) => {
+    const session = requireAwsSession(request, reply);
+    if (!session) return;
+
+    const schema = z.object({
+      name: z
+        .string()
+        .trim()
+        .min(2)
+        .max(100)
+        .regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/, 'Invalid EKS cluster name'),
+      version: z.string().trim().default('1.31'),
+      roleArn: z.string().trim().startsWith('arn:aws:iam::', 'Valid EKS Cluster IAM Role ARN required'),
+      subnetIds: z.array(z.string().trim().min(5)).min(2, 'Select at least 2 VPC subnets across AZs'),
+      endpointPublicAccess: z.boolean().default(true),
+      endpointPrivateAccess: z.boolean().default(false),
+    });
+
+    const parsed = schema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send({
+        error: 'ValidationError',
+        message: parsed.error.issues[0]?.message ?? 'Invalid EKS cluster configuration.',
+      });
+    }
+
+    try {
+      const created = await createEksCluster(session.credentials, parsed.data);
+      return reply.code(201).send(created);
+    } catch (err) {
+      return sendAwsError(reply, err, 'eks:CreateCluster');
+    }
+  });
+
+  app.delete<{ Params: { name: string } }>(
+    '/api/eks/clusters/:name',
+    async (request, reply) => {
+      const session = requireAwsSession(request, reply);
+      if (!session) return;
+
+      try {
+        const res = await deleteEksCluster(session.credentials, request.params.name);
+        return reply.code(200).send(res);
+      } catch (err) {
+        return sendAwsError(reply, err, 'eks:DeleteCluster');
+      }
+    },
+  );
+
+  app.patch<{ Params: { name: string } }>(
+    '/api/eks/clusters/:name/config',
+    async (request, reply) => {
+      const session = requireAwsSession(request, reply);
+      if (!session) return;
+
+      const schema = z.object({
+        version: z.string().trim().optional(),
+        endpointPublicAccess: z.boolean().optional(),
+        endpointPrivateAccess: z.boolean().optional(),
+        enableControlPlaneLogging: z.boolean().optional(),
+      });
+      const parsed = schema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.code(400).send({
+          error: 'ValidationError',
+          message: 'Invalid cluster update payload.',
+        });
+      }
+
+      try {
+        const res = await updateEksClusterConfig(session.credentials, {
+          name: request.params.name,
+          ...parsed.data,
+        });
+        return reply.code(200).send(res);
+      } catch (err) {
+        return sendAwsError(reply, err, 'eks:UpdateClusterConfig');
+      }
+    },
+  );
+
+  app.post<{ Params: { name: string } }>(
+    '/api/eks/clusters/:name/nodegroups',
+    async (request, reply) => {
+      const session = requireAwsSession(request, reply);
+      if (!session) return;
+
+      const schema = z.object({
+        nodegroupName: z
+          .string()
+          .trim()
+          .min(2)
+          .max(63)
+          .regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/, 'Invalid nodegroup name'),
+        nodeRole: z.string().trim().startsWith('arn:aws:iam::', 'Valid Node IAM Role ARN required'),
+        subnetIds: z.array(z.string().trim().min(5)).min(1),
+        instanceType: z.string().trim().default('t3.small'),
+        capacityType: z.enum(['ON_DEMAND', 'SPOT']).default('ON_DEMAND'),
+        minSize: z.number().int().min(0).max(50),
+        desiredSize: z.number().int().min(0).max(50),
+        maxSize: z.number().int().min(1).max(100),
+      });
+
+      const parsed = schema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.code(400).send({
+          error: 'ValidationError',
+          message: parsed.error.issues[0]?.message ?? 'Invalid nodegroup configuration.',
+        });
+      }
+
+      try {
+        const created = await createEksNodegroup(session.credentials, {
+          clusterName: request.params.name,
+          ...parsed.data,
+        });
+        return reply.code(201).send(created);
+      } catch (err) {
+        return sendAwsError(reply, err, 'eks:CreateNodegroup');
+      }
+    },
+  );
+
+  app.delete<{ Params: { name: string; nodegroup: string } }>(
+    '/api/eks/clusters/:name/nodegroups/:nodegroup',
+    async (request, reply) => {
+      const session = requireAwsSession(request, reply);
+      if (!session) return;
+
+      try {
+        const res = await deleteEksNodegroup(
+          session.credentials,
+          request.params.name,
+          request.params.nodegroup,
+        );
+        return reply.code(200).send(res);
+      } catch (err) {
+        return sendAwsError(reply, err, 'eks:DeleteNodegroup');
+      }
+    },
+  );
 
   app.patch<{ Params: { name: string; nodegroup: string } }>(
     '/api/eks/clusters/:name/nodegroups/:nodegroup/scale',
@@ -1667,6 +1829,53 @@ export async function servicesRoutes(app: FastifyInstance): Promise<void> {
         return reply.code(200).send(res);
       } catch (err) {
         return sendAwsError(reply, err, 'eks:UpdateNodegroupConfig');
+      }
+    },
+  );
+
+  app.post<{ Params: { name: string } }>(
+    '/api/eks/clusters/:name/addons',
+    async (request, reply) => {
+      const session = requireAwsSession(request, reply);
+      if (!session) return;
+
+      const schema = z.object({ addonName: z.string().trim().min(2).max(64) });
+      const parsed = schema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.code(400).send({
+          error: 'ValidationError',
+          message: 'Valid addonName is required.',
+        });
+      }
+
+      try {
+        const res = await installEksAddon(
+          session.credentials,
+          request.params.name,
+          parsed.data.addonName,
+        );
+        return reply.code(201).send(res);
+      } catch (err) {
+        return sendAwsError(reply, err, 'eks:CreateAddon');
+      }
+    },
+  );
+
+  app.delete<{ Params: { name: string; addon: string } }>(
+    '/api/eks/clusters/:name/addons/:addon',
+    async (request, reply) => {
+      const session = requireAwsSession(request, reply);
+      if (!session) return;
+
+      try {
+        await removeEksAddon(
+          session.credentials,
+          request.params.name,
+          request.params.addon,
+        );
+        return reply.code(200).send({ removed: true });
+      } catch (err) {
+        return sendAwsError(reply, err, 'eks:DeleteAddon');
       }
     },
   );

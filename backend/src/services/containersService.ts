@@ -9,7 +9,15 @@ import {
   PutImageScanningConfigurationCommand,
   PutImageTagMutabilityCommand,
 } from '@aws-sdk/client-ecr';
+import { DescribeSubnetsCommand, EC2Client } from '@aws-sdk/client-ec2';
+import { IAMClient, ListRolesCommand } from '@aws-sdk/client-iam';
 import {
+  CreateAddonCommand,
+  CreateClusterCommand,
+  CreateNodegroupCommand,
+  DeleteAddonCommand,
+  DeleteClusterCommand,
+  DeleteNodegroupCommand,
   DescribeClusterCommand,
   DescribeNodegroupCommand,
   EKSClient,
@@ -17,7 +25,10 @@ import {
   ListClustersCommand,
   ListFargateProfilesCommand,
   ListNodegroupsCommand,
+  UpdateClusterConfigCommand,
+  UpdateClusterVersionCommand,
   UpdateNodegroupConfigCommand,
+  type CapacityTypes,
 } from '@aws-sdk/client-eks';
 import { buildAwsClientConfig } from './awsClientFactory.js';
 import type { AwsCredentialsInput } from '../types/aws.js';
@@ -206,10 +217,21 @@ export interface EksClusterSummary {
   platformVersion?: string;
   endpoint?: string;
   vpcId?: string;
+  roleArn?: string;
+  subnetIds: string[];
+  securityGroupIds: string[];
+  endpointPublicAccess: boolean;
+  endpointPrivateAccess: boolean;
+  loggingTypes: string[];
   createdAt?: string;
   addons: string[];
   fargateProfiles: string[];
   nodegroups: EksNodegroupSummary[];
+}
+
+export interface EksCreationMetadata {
+  roles: Array<{ roleName: string; arn: string }>;
+  subnets: Array<{ subnetId: string; vpcId: string; availabilityZone: string; cidrBlock: string }>;
 }
 
 export async function listEksClusters(
@@ -277,6 +299,15 @@ export async function listEksClusters(
           platformVersion: c?.platformVersion,
           endpoint: c?.endpoint,
           vpcId: c?.resourcesVpcConfig?.vpcId,
+          roleArn: c?.roleArn,
+          subnetIds: c?.resourcesVpcConfig?.subnetIds ?? [],
+          securityGroupIds: c?.resourcesVpcConfig?.securityGroupIds ?? [],
+          endpointPublicAccess: c?.resourcesVpcConfig?.endpointPublicAccess ?? true,
+          endpointPrivateAccess: c?.resourcesVpcConfig?.endpointPrivateAccess ?? false,
+          loggingTypes:
+            c?.logging?.clusterLogging
+              ?.filter((l) => l.enabled)
+              .flatMap((l) => l.types ?? []) ?? [],
           createdAt: c?.createdAt ? c.createdAt.toISOString() : undefined,
           addons: addonsRes.addons ?? [],
           fargateProfiles: fargateRes.fargateProfileNames ?? [],
@@ -288,6 +319,11 @@ export async function listEksClusters(
           arn: '',
           status: 'UNKNOWN',
           version: '-',
+          subnetIds: [],
+          securityGroupIds: [],
+          endpointPublicAccess: true,
+          endpointPrivateAccess: false,
+          loggingTypes: [],
           addons: [],
           fargateProfiles: [],
           nodegroups: [],
@@ -325,4 +361,192 @@ export async function scaleEksNodegroup(
     updateId: res.update?.id ?? '',
     status: res.update?.status ?? 'InProgress',
   };
+}
+
+export async function getEksCreationMetadata(
+  credentials: AwsCredentialsInput,
+): Promise<EksCreationMetadata> {
+  const config = buildAwsClientConfig(credentials);
+  const iam = new IAMClient(config);
+  const ec2 = new EC2Client(config);
+
+  const [rolesRes, subnetsRes] = await Promise.all([
+    iam.send(new ListRolesCommand({ MaxItems: 100 })).catch(() => ({ Roles: [] })),
+    ec2.send(new DescribeSubnetsCommand({ MaxResults: 100 })).catch(() => ({ Subnets: [] })),
+  ]);
+
+  return {
+    roles: (rolesRes.Roles ?? []).map((r) => ({
+      roleName: r.RoleName ?? '',
+      arn: r.Arn ?? '',
+    })),
+    subnets: (subnetsRes.Subnets ?? []).map((s) => ({
+      subnetId: s.SubnetId ?? '',
+      vpcId: s.VpcId ?? '',
+      availabilityZone: s.AvailabilityZone ?? '',
+      cidrBlock: s.CidrBlock ?? '',
+    })),
+  };
+}
+
+export async function createEksCluster(
+  credentials: AwsCredentialsInput,
+  params: {
+    name: string;
+    version: string;
+    roleArn: string;
+    subnetIds: string[];
+    endpointPublicAccess: boolean;
+    endpointPrivateAccess: boolean;
+  },
+) {
+  const client = new EKSClient(buildAwsClientConfig(credentials));
+  const res = await client.send(
+    new CreateClusterCommand({
+      name: params.name,
+      version: params.version,
+      roleArn: params.roleArn,
+      resourcesVpcConfig: {
+        subnetIds: params.subnetIds,
+        endpointPublicAccess: params.endpointPublicAccess,
+        endpointPrivateAccess: params.endpointPrivateAccess,
+      },
+    }),
+  );
+  return {
+    name: res.cluster?.name ?? params.name,
+    status: res.cluster?.status ?? 'CREATING',
+  };
+}
+
+export async function deleteEksCluster(
+  credentials: AwsCredentialsInput,
+  clusterName: string,
+): Promise<{ status: string }> {
+  const client = new EKSClient(buildAwsClientConfig(credentials));
+  const res = await client.send(new DeleteClusterCommand({ name: clusterName }));
+  return { status: res.cluster?.status ?? 'DELETING' };
+}
+
+export async function updateEksClusterConfig(
+  credentials: AwsCredentialsInput,
+  params: {
+    name: string;
+    version?: string;
+    endpointPublicAccess?: boolean;
+    endpointPrivateAccess?: boolean;
+    enableControlPlaneLogging?: boolean;
+  },
+) {
+  const client = new EKSClient(buildAwsClientConfig(credentials));
+  if (params.version) {
+    const verRes = await client.send(
+      new UpdateClusterVersionCommand({
+        name: params.name,
+        version: params.version,
+      }),
+    );
+    return { updateId: verRes.update?.id ?? '', status: verRes.update?.status ?? 'InProgress' };
+  }
+
+  const res = await client.send(
+    new UpdateClusterConfigCommand({
+      name: params.name,
+      ...(typeof params.endpointPublicAccess === 'boolean' ||
+      typeof params.endpointPrivateAccess === 'boolean'
+        ? {
+            resourcesVpcConfig: {
+              endpointPublicAccess: params.endpointPublicAccess,
+              endpointPrivateAccess: params.endpointPrivateAccess,
+            },
+          }
+        : {}),
+      ...(typeof params.enableControlPlaneLogging === 'boolean'
+        ? {
+            logging: {
+              clusterLogging: [
+                {
+                  types: ['api', 'audit', 'authenticator'],
+                  enabled: params.enableControlPlaneLogging,
+                },
+              ],
+            },
+          }
+        : {}),
+    }),
+  );
+  return { updateId: res.update?.id ?? '', status: res.update?.status ?? 'InProgress' };
+}
+
+export async function createEksNodegroup(
+  credentials: AwsCredentialsInput,
+  params: {
+    clusterName: string;
+    nodegroupName: string;
+    nodeRole: string;
+    subnetIds: string[];
+    instanceType: string;
+    capacityType: 'ON_DEMAND' | 'SPOT';
+    minSize: number;
+    desiredSize: number;
+    maxSize: number;
+  },
+) {
+  const client = new EKSClient(buildAwsClientConfig(credentials));
+  const res = await client.send(
+    new CreateNodegroupCommand({
+      clusterName: params.clusterName,
+      nodegroupName: params.nodegroupName,
+      nodeRole: params.nodeRole,
+      subnets: params.subnetIds,
+      instanceTypes: [params.instanceType],
+      capacityType: params.capacityType as CapacityTypes,
+      scalingConfig: {
+        minSize: params.minSize,
+        desiredSize: params.desiredSize,
+        maxSize: params.maxSize,
+      },
+    }),
+  );
+  return {
+    nodegroupName: res.nodegroup?.nodegroupName ?? params.nodegroupName,
+    status: res.nodegroup?.status ?? 'CREATING',
+  };
+}
+
+export async function deleteEksNodegroup(
+  credentials: AwsCredentialsInput,
+  clusterName: string,
+  nodegroupName: string,
+) {
+  const client = new EKSClient(buildAwsClientConfig(credentials));
+  const res = await client.send(
+    new DeleteNodegroupCommand({ clusterName, nodegroupName }),
+  );
+  return { status: res.nodegroup?.status ?? 'DELETING' };
+}
+
+export async function installEksAddon(
+  credentials: AwsCredentialsInput,
+  clusterName: string,
+  addonName: string,
+) {
+  const client = new EKSClient(buildAwsClientConfig(credentials));
+  const res = await client.send(
+    new CreateAddonCommand({
+      clusterName,
+      addonName,
+      resolveConflicts: 'OVERWRITE',
+    }),
+  );
+  return { addonName: res.addon?.addonName ?? addonName, status: res.addon?.status ?? 'CREATING' };
+}
+
+export async function removeEksAddon(
+  credentials: AwsCredentialsInput,
+  clusterName: string,
+  addonName: string,
+): Promise<void> {
+  const client = new EKSClient(buildAwsClientConfig(credentials));
+  await client.send(new DeleteAddonCommand({ clusterName, addonName }));
 }

@@ -13,6 +13,7 @@ import type {
   EcrRepositorySummary,
   EcrScanSummary,
   EksClusterSummary,
+  EksCreationMetadata,
   IamSummary,
   JenkinsPipelineItem,
   LambdaFunctionDetail,
@@ -1076,6 +1077,12 @@ export async function getEcrImageScanFindings(
 }
 
 // EKS
+export async function getEksCreationMetadata(
+  sessionId: string,
+): Promise<EksCreationMetadata> {
+  return apiFetch<EksCreationMetadata>('/api/eks/metadata', { sessionId });
+}
+
 export async function listEksClusters(
   sessionId: string,
 ): Promise<EksClusterSummary[]> {
@@ -1084,6 +1091,95 @@ export async function listEksClusters(
     { sessionId },
   );
   return data.clusters;
+}
+
+export async function createEksCluster(
+  sessionId: string,
+  payload: {
+    name: string;
+    version?: string;
+    roleArn: string;
+    subnetIds: string[];
+    endpointPublicAccess?: boolean;
+    endpointPrivateAccess?: boolean;
+  },
+): Promise<{ name: string; status: string }> {
+  return apiFetch<{ name: string; status: string }>('/api/eks/clusters', {
+    method: 'POST',
+    sessionId,
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteEksCluster(
+  sessionId: string,
+  clusterName: string,
+): Promise<{ status: string }> {
+  return apiFetch<{ status: string }>(
+    `/api/eks/clusters/${encodeURIComponent(clusterName)}`,
+    {
+      method: 'DELETE',
+      sessionId,
+    },
+  );
+}
+
+export async function updateEksClusterConfig(
+  sessionId: string,
+  clusterName: string,
+  payload: {
+    version?: string;
+    endpointPublicAccess?: boolean;
+    endpointPrivateAccess?: boolean;
+    enableControlPlaneLogging?: boolean;
+  },
+): Promise<{ updateId: string; status: string }> {
+  return apiFetch<{ updateId: string; status: string }>(
+    `/api/eks/clusters/${encodeURIComponent(clusterName)}/config`,
+    {
+      method: 'PATCH',
+      sessionId,
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export async function createEksNodegroup(
+  sessionId: string,
+  clusterName: string,
+  payload: {
+    nodegroupName: string;
+    nodeRole: string;
+    subnetIds: string[];
+    instanceType?: string;
+    capacityType?: 'ON_DEMAND' | 'SPOT';
+    minSize: number;
+    desiredSize: number;
+    maxSize: number;
+  },
+): Promise<{ nodegroupName: string; status: string }> {
+  return apiFetch<{ nodegroupName: string; status: string }>(
+    `/api/eks/clusters/${encodeURIComponent(clusterName)}/nodegroups`,
+    {
+      method: 'POST',
+      sessionId,
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export async function deleteEksNodegroup(
+  sessionId: string,
+  clusterName: string,
+  nodegroupName: string,
+): Promise<{ status: string }> {
+  return apiFetch<{ status: string }>(
+    `/api/eks/clusters/${encodeURIComponent(clusterName)}/nodegroups/${encodeURIComponent(nodegroupName)}`,
+    {
+      method: 'DELETE',
+      sessionId,
+    },
+  );
 }
 
 export async function scaleEksNodegroup(
@@ -1098,6 +1194,35 @@ export async function scaleEksNodegroup(
       method: 'PATCH',
       sessionId,
       body: JSON.stringify(sizes),
+    },
+  );
+}
+
+export async function installEksAddon(
+  sessionId: string,
+  clusterName: string,
+  addonName: string,
+): Promise<{ addonName: string; status: string }> {
+  return apiFetch<{ addonName: string; status: string }>(
+    `/api/eks/clusters/${encodeURIComponent(clusterName)}/addons`,
+    {
+      method: 'POST',
+      sessionId,
+      body: JSON.stringify({ addonName }),
+    },
+  );
+}
+
+export async function removeEksAddon(
+  sessionId: string,
+  clusterName: string,
+  addonName: string,
+): Promise<void> {
+  await apiFetch(
+    `/api/eks/clusters/${encodeURIComponent(clusterName)}/addons/${encodeURIComponent(addonName)}`,
+    {
+      method: 'DELETE',
+      sessionId,
     },
   );
 }

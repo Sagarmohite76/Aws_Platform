@@ -384,10 +384,21 @@ export interface EksClusterSummary {
   platformVersion?: string;
   endpoint?: string;
   vpcId?: string;
+  roleArn?: string;
+  subnetIds: string[];
+  securityGroupIds: string[];
+  endpointPublicAccess: boolean;
+  endpointPrivateAccess: boolean;
+  loggingTypes: string[];
   createdAt?: string;
   addons: string[];
   fargateProfiles: string[];
   nodegroups: EksNodegroupSummary[];
+}
+
+export interface EksCreationMetadata {
+  roles: Array<{ roleName: string; arn: string }>;
+  subnets: Array<{ subnetId: string; vpcId: string; availabilityZone: string; cidrBlock: string }>;
 }
 
 // Billing & Credits
